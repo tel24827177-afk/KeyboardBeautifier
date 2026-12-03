@@ -1,4 +1,4 @@
-name: Build TEST17 APK
+name: Build TEST18 APK
 on:
   workflow_dispatch:
   push:
@@ -29,8 +29,8 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: gradle :app:assembleDebug --no-daemon
-      - run: cp app/build/outputs/apk/debug/app-debug.apk KeyboardBeautifier-V1.0-TEST17.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk KeyboardBeautifier-V1.0-TEST18.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: KeyboardBeautifier-V1.0-TEST17
-          path: KeyboardBeautifier-V1.0-TEST17.apk
+          name: KeyboardBeautifier-V1.0-TEST18
+          path: KeyboardBeautifier-V1.0-TEST18.apk

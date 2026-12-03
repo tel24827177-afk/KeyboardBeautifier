@@ -67,9 +67,12 @@ public class MainActivity extends Activity {
     private TextView liveResult;
     private EditText liveField;
     static volatile boolean liveTest=false;
+    static volatile int liveDisplayId=-1;
+    static volatile boolean liveFieldReady=false;
     static volatile long liveDeadline=0;
     static volatile int liveGeneration=0;
     private void stopLiveTest(){
+        liveFieldReady=false;
         if(liveTest){liveTest=false;liveGeneration++;BorderService.endLiveTest();}
         if(liveField!=null)liveField.setFilters(new android.text.InputFilter[0]);
     }
@@ -108,11 +111,14 @@ public class MainActivity extends Activity {
         @Override public void run() {
             updateInsetIme();
             updateKeyPreview();
+            liveDisplayId=android.os.Build.VERSION.SDK_INT>=30 && getDisplay()!=null?getDisplay().getDisplayId():-1;
+            liveFieldReady=liveTest && testVisible && hasWindowFocus() && liveField!=null &&
+                getCurrentFocus()==liveField && liveField.length()==0 && !isInMultiWindowMode();
             if(liveTest && (android.os.SystemClock.uptimeMillis()>=liveDeadline || !hasWindowFocus() ||
                 liveField==null || getCurrentFocus()!=liveField || liveField.length()!=0 || isInMultiWindowMode())){
                 stopLiveTest();
             }
-            if(liveResult!=null)liveResult.setText(BorderService.liveStatus);
+            if(liveResult!=null)liveResult.setText(BorderService.liveStatus+"\n"+BorderService.liveDisplayStatus);
             if (status != null) status.setText(BorderService.status);
             if(crossHistory!=null)crossHistory.setText("最近跨 APP 狀態："+BorderService.lastCrossStatus);
             if(recoveryHistory!=null)recoveryHistory.setText(BorderService.recoveryStatus);
@@ -161,7 +167,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST17｜指定鍵盤視窗即時辨識實驗。預設關閉；請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST18｜指定鍵盤視窗即時辨識實驗。預設關閉；請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -288,8 +294,8 @@ public class MainActivity extends Activity {
             keyPreviewReady=false;recreate();
         });root.addView(resetKeys);
         EditText field = new EditText(this); field.setHint("點此測試：你好 ABC 123"); field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); field.setMinLines(2); field.setSaveEnabled(false); field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO); root.addView(field);liveField=field;
-        root.addView(text("TEST17｜即時幾何辨識（僅本頁，30 秒）",18));
-        root.addView(text("只測試百度白色預設皮膚的空白鍵盤。啟動後禁止在測試欄輸入文字；只切換中英文。僅擷取系統明確提供的單一 IME 視窗，不擷取整個顯示器、不保存圖像、不連網。沒有 IME 視窗就停止個別格子。離開本頁或失去焦點即停止。",14));
+        root.addView(text("TEST18｜多顯示器即時幾何辨識（僅本頁，30 秒）",18));
+        root.addView(text("只測試百度白色預設皮膚的空白鍵盤。啟動後禁止在測試欄輸入文字；只切換中英文。僅擷取系統明確提供的單一 IME 視窗，不擷取整個顯示器、不保存圖像、不連網。只採用本頁所在顯示器的單一 IME；沒有可驗證的 IME 視窗就停止個別格子。請先啟用個別按鍵開關。測試停止後保留最後診斷。離開本頁或失去焦點即停止。",14));
         Button liveStart=new Button(this);liveStart.setText("開始 30 秒即時辨識");
         liveStart.setOnClickListener(v->new android.app.AlertDialog.Builder(this)
             .setTitle("允許本頁短暫鍵盤視窗擷取？")
@@ -383,7 +389,7 @@ public class MainActivity extends Activity {
         clearSubtype.setOnClickListener(v->{prefs.edit().remove("subtype_zh").remove("subtype_en").apply();updateKeyPreview();BorderService.refreshNow();});
         root.addView(clearSubtype);
         Button hide = new Button(this); hide.setText("收起鍵盤"); hide.setOnClickListener(v -> {((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(),0); field.clearFocus();}); root.addView(hide);
-        root.addView(text("跨 APP 模式關閉時沿用 TEST02。跨 APP 模式開啟時僅支援上列三款，鎖屏及未確認的 APP 不繪製。無網路、錄音或廣泛檔案存取權限；TEST17 新增指定視窗截圖能力，僅在本頁明確啟動時短暫使用，不記錄輸入內容。TEST16 手動選圖仍保留。", 13));
+        root.addView(text("跨 APP 模式關閉時沿用 TEST02。跨 APP 模式開啟時僅支援上列三款，鎖屏及未確認的 APP 不繪製。無網路、錄音或廣泛檔案存取權限；TEST18 新增指定視窗截圖能力，僅在本頁明確啟動時短暫使用，不記錄輸入內容。TEST16 手動選圖仍保留。", 13));
         root.addView(text("通知欄診斷（分區保留；僅記憶體）",16));
         Button clearDiag=new Button(this);clearDiag.setText("清除診斷紀錄");
         clearDiag.setOnClickListener(v->{BorderService.clearShadeDiagnostics();if(diagnostics!=null)diagnostics.setText(BorderService.shadeDiagnostics);});root.addView(clearDiag);

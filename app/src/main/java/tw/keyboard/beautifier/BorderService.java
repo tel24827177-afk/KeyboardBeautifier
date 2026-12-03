@@ -37,6 +37,45 @@ public class BorderService extends AccessibilityService {
         }catch(RuntimeException ex){return "";}
     }
     static volatile String liveStatus="即時辨識：尚未啟動";
+    static volatile String liveDisplayStatus="多顯示器：尚未測試";
+    // TEST18: inspect window metadata only during the explicit own-page experiment.
+    // Never select an IME from a different display or capture an entire display.
+    private List<AccessibilityWindowInfo> liveDisplayWindows(){
+        if(!liveEligible())return null;
+        int current=MainActivity.liveDisplayId;
+        if(current<0){liveDisplayStatus="多顯示器：本頁顯示器未確認";return null;}
+        try{
+            android.util.SparseArray<List<AccessibilityWindowInfo>> all=getWindowsOnAllDisplays();
+            StringBuilder report=new StringBuilder("多顯示器｜本頁 ID="+current);
+            if(all!=null){
+                for(int i=0;i<all.size();i++){
+                    List<AccessibilityWindowInfo> list=all.valueAt(i);
+                    int count=0;
+                    if(list!=null)for(AccessibilityWindowInfo w:list)
+                        if(w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD)count++;
+                    report.append("\n顯示器 ").append(all.keyAt(i)).append("：視窗 ")
+                        .append(list==null?0:list.size()).append("，IME ").append(count);
+                }
+            }
+            liveDisplayStatus=report.toString();
+            return all==null?null:all.get(current);
+        }catch(RuntimeException e){liveDisplayStatus="多顯示器：系統查詢失敗";return null;}
+    }
+    private AccessibilityWindowInfo findLiveIme(){
+        List<AccessibilityWindowInfo> list=liveDisplayWindows();
+        if(list==null)return null;
+        AccessibilityWindowInfo target=null;
+        for(AccessibilityWindowInfo w:list){
+            int type=w.getType();
+            if(type==AccessibilityWindowInfo.TYPE_SYSTEM && (w.isActive()||w.isFocused()))return null;
+            if(type==AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER)return null;
+            if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD){
+                if(target!=null || w.getDisplayId()!=MainActivity.liveDisplayId)return null;
+                target=w;
+            }
+        }
+        return target;
+    }
     private int liveType=0,liveSampleCount=0,livePrevious=0;
     private long liveNext=0;
     private boolean livePending=false;
@@ -44,35 +83,32 @@ public class BorderService extends AccessibilityService {
     static void beginLiveTest(){
         BorderService s=instance;
         liveStatus=s==null?"請先啟用無障礙服務":"等待空白測試鍵盤";
+        liveDisplayStatus="多顯示器：等待採樣";
         if(s!=null){s.liveType=0;s.livePrevious=0;s.liveSampleCount=0;s.liveNext=0;s.liveBounds.setEmpty();s.handler.post(s::update);}
     }
     static void endLiveTest(){
-        liveStatus="即時辨識：已停止";
+        liveStatus="即時辨識：已停止｜最後結果："+liveStatus;
         BorderService s=instance;
         if(s!=null){s.liveType=0;s.livePrevious=0;s.liveSampleCount=0;s.liveBounds.setEmpty();s.handler.post(s::update);}
     }
     private boolean liveEligible(){
         return Build.VERSION.SDK_INT>=34 && MainActivity.liveTest && MainActivity.testVisible &&
-            MainActivity.keyPreviewReady && unlocked() && baiduSelected() &&
+            MainActivity.keyPreviewReady && MainActivity.liveFieldReady && unlocked() && baiduSelected() &&
             SystemClock.uptimeMillis()<MainActivity.liveDeadline;
     }
     private boolean validLiveWindow(int id,int displayId,Rect expected){
-        if(!liveEligible() || id<0)return false;
+        if(!liveEligible() || id<0 || displayId!=MainActivity.liveDisplayId)return false;
         try{
-            List<AccessibilityWindowInfo> windows=getWindows();
-            if(windows==null)return false;
-            int count=0;boolean target=false;
-            for(AccessibilityWindowInfo w:windows){
-                int type=w.getType();
-                if(type==AccessibilityWindowInfo.TYPE_SYSTEM && (w.isActive()||w.isFocused()))return false;
-                if(type==AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER)return false;
-                if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD){
-                    count++;
-                    Rect r=new Rect();w.getBoundsInScreen(r);
-                    if(w.getId()==id && w.getDisplayId()==displayId && r.equals(expected))target=true;
-                }
-            }
-            return count==1 && target;
+            AccessibilityWindowInfo w=findLiveIme();
+            if(w==null || w.getId()!=id || w.getDisplayId()!=displayId)return false;
+            Rect r=new Rect();w.getBoundsInScreen(r);
+            if(!r.equals(expected))return false;
+            android.view.accessibility.AccessibilityNodeInfo root=w.getRoot();
+            if(root==null)return false;
+            try{
+                CharSequence pkg=root.getPackageName();
+                return pkg!=null && "com.baidu.input".contentEquals(pkg);
+            }finally{root.recycle();}
         }catch(RuntimeException e){return false;}
     }
     private int liveLayout(Rect screen,Rect ime,int id,int displayId){
@@ -681,9 +717,29 @@ public class BorderService extends AccessibilityService {
         // not inferred from text or keyboard nodes. Reject uncalibrated geometry.
         boolean wanted=prefs.getBoolean("keys_preview",false);
         boolean crossKeys=prefs.getBoolean("keys_cross",false);
-        keyLayout=(own && MainActivity.liveTest)?
-            ((!ownSystemFocused && !partial && !systemWindow)?liveLayout(screen,ime,imeId,imeDisplay):0):
-            calibratedLayout(screen,ime);
+        if(own && MainActivity.liveTest){
+            keyLayout=0;
+            if(!ownSystemFocused && !partial && !systemWindow && liveEligible()){
+                AccessibilityWindowInfo liveIme=findLiveIme();
+                if(liveIme==null){
+                    liveType=0;livePrevious=0;liveSampleCount=0;liveBounds.setEmpty();
+                    liveStatus="即時辨識：本頁顯示器未提供可確認的單一 IME；僅保留整體外框";
+                }else{
+                    Rect verified=new Rect();liveIme.getBoundsInScreen(verified);
+                    // Keep the stable outer-border geometry unchanged; only use a
+                    // verified matching window for the existing local experiment.
+                    if(verified.equals(ime) && liveIme.getDisplayId()==MainActivity.liveDisplayId)
+                        keyLayout=liveLayout(screen,verified,liveIme.getId(),liveIme.getDisplayId());
+                    else{
+                        liveType=0;livePrevious=0;liveSampleCount=0;liveBounds.setEmpty();
+                        liveStatus="即時辨識：IME 與現有鍵盤範圍不符；僅保留整體外框";
+                    }
+                }
+            }else{
+                liveType=0;livePrevious=0;liveSampleCount=0;liveBounds.setEmpty();
+                liveStatus="即時辨識：等待本頁空白鍵盤及個別按鍵開關";
+            }
+        }else keyLayout=calibratedLayout(screen,ime);
         keyDrawingAllowed=wanted && baiduSelected() && !partial && !systemWindow && !ownSystemFocused
             && keyLayout!=0 && (own?MainActivity.keyPreviewReady:crossKeys && crossEnabled());
         String layoutName=keyLayout==1?"內螢幕注音":keyLayout==2?"外螢幕注音":
