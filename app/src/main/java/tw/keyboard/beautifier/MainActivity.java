@@ -26,9 +26,9 @@ public class MainActivity extends Activity {
         if(keyPreviewStatus!=null){
             String s=!previewArmed?"個別按鍵：未啟用":
                 !baidu?"個別按鍵：請切換百度輸入法":
-                !keyPreviewReady?"個別按鍵：請點測試欄彈出標準注音鍵盤":
-                "個別按鍵：48格比例校準（僅標準注音；切換布局前請關閉）";
-            s+="\n"+BorderService.keyCrossStatus;
+                !keyPreviewReady?"個別按鍵：請點測試欄彈出標準鍵盤":
+                "個別按鍵：中英文比例校準";
+            s+="\n"+BorderService.keyLayoutStatus+"\n"+BorderService.keyCrossStatus;
             if(!s.contentEquals(keyPreviewStatus.getText()))keyPreviewStatus.setText(s);
         }
     }
@@ -85,6 +85,23 @@ public class MainActivity extends Activity {
             public void onStartTrackingTouch(SeekBar b) {} public void onStopTrackingTouch(SeekBar b) {}
         }); root.addView(bar);
     }
+    private void layoutSelector(LinearLayout root,String title,String key,String[] labels){
+        root.addView(text(title,15));
+        RadioGroup group=new RadioGroup(this);
+        group.setOrientation(RadioGroup.VERTICAL);
+        int current=prefs.getInt(key,0);
+        for(int i=0;i<labels.length;i++){
+            RadioButton radio=new RadioButton(this);
+            radio.setId(android.view.View.generateViewId());radio.setText(labels[i]);group.addView(radio);
+            if(i==current)group.check(radio.getId());
+        }
+        group.setOnCheckedChangeListener((g,id)->{
+            android.view.View v=g.findViewById(id);
+            int index=g.indexOfChild(v);
+            if(index>=0){prefs.edit().putInt(key,index).apply();BorderService.refreshNow();}
+        });
+        root.addView(group);
+    }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("visual", MODE_PRIVATE);
@@ -92,7 +109,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST12｜百度注音跨 APP 與內外螢幕校準。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST13｜百度注音及英文分開校準。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -138,9 +155,9 @@ public class MainActivity extends Activity {
         Button pick = new Button(this); pick.setText("切換輸入法（百度／三星／Gboard）"); pick.setOnClickListener(v -> ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker()); root.addView(pick);
         slider(root,"外框寬度（dp）","width",1,12,3);
         slider(root,"流動速度","speed",0,10,4);
-        root.addView(text("TEST12｜個別按鍵美化",18));
+        root.addView(text("TEST13｜中英文個別按鍵美化",18));
         keyPreviewSwitch=new Switch(this);
-        keyPreviewSwitch.setText("百度注音 48 格七彩邊框（記住設定）");
+        keyPreviewSwitch.setText("百度中英文個別按鍵七彩邊框（記住設定）");
         previewArmed=prefs.getBoolean("keys_preview",false);
         keyPreviewSwitch.setChecked(previewArmed);
         keyPreviewSwitch.setOnCheckedChangeListener((b,on)->{
@@ -148,17 +165,19 @@ public class MainActivity extends Activity {
             updateInsetIme();updateKeyPreview();BorderService.refreshNow();
         });root.addView(keyPreviewSwitch);
         Switch crossKeys=new Switch(this);
-        crossKeys.setText("跨 APP 個別按鍵七彩邊框（標準注音實驗）");
+        crossKeys.setText("跨 APP 個別按鍵七彩邊框（中英文實驗）");
         crossKeys.setChecked(prefs.getBoolean("keys_cross",false));
         crossKeys.setOnCheckedChangeListener((b,on)->{
             if(!on){prefs.edit().putBoolean("keys_cross",false).apply();BorderService.refreshNow();return;}
-            new android.app.AlertDialog.Builder(this).setTitle("啟用標準注音跨 APP 測試？")
-                .setMessage("僅 ChatGPT、LINE、Google 訊息，須同時開啟跨 APP 美化及48格開關。只能依尺寸估算，不能辨識英文、手寫或語音等同高度布局；切換布局前請關閉。僅繪透明邊線，不讀取文字、不攔截觸控。避免登入、付款、密碼及驗證畫面。")
+            new android.app.AlertDialog.Builder(this).setTitle("啟用中英文跨 APP 測試？")
+                .setMessage("僅 ChatGPT、LINE、Google 訊息，須同時開啟跨 APP 美化及個別按鍵開關。內螢幕可按高度估算，外螢幕須手動選注音或英文。不能自動辨識手寫、語音或其他同高度布局；切換前請暫停個別按鍵。僅繪透明邊線，不讀取文字、不攔截觸控。避免登入、付款、密碼及驗證畫面。")
                 .setPositiveButton("啟用",(d,w)->{prefs.edit().putBoolean("keys_cross",true).apply();BorderService.refreshNow();})
                 .setNegativeButton("取消",(d,w)->crossKeys.setChecked(false))
                 .setOnCancelListener(d->crossKeys.setChecked(false)).show();
         });root.addView(crossKeys);
-        root.addView(text("僅標準全寬注音排列；摺疊／展開及離開本頁不清除設定。鍵盤消失、尺寸不符或切換至其他輸入法時暫停。切換英文、手寫、語音、候選或其他布局前請關閉48格開關；無法自動辨識同尺寸布局。",13));
+        root.addView(text("內螢幕中英文高度不同，可實驗性自動切換；外螢幕高度相同，預設暫停個別框，請手動選擇實際布局。手寫、語音、候選及其他布局請先暫停。整體外框不受影響。",13));
+        layoutSelector(root,"內螢幕按鍵布局","key_mode_inner",new String[]{"依高度自動（實驗）","固定中文注音","固定英文 QWERTY","暫停個別按鍵"});
+        layoutSelector(root,"外螢幕按鍵布局","key_mode_outer",new String[]{"暫停個別按鍵","中文注音 48 格","英文 QWERTY 35 格"});
         keyPreviewStatus=text("個別按鍵：未啟用",13);root.addView(keyPreviewStatus);
         slider(root,"個別按鍵邊框寬度（dp）","key_width",1,4,2);
         slider(root,"個別按鍵流動速度","key_speed",0,10,4);
@@ -170,6 +189,12 @@ public class MainActivity extends Activity {
         slider(root,"內螢幕整體左右位移","key_x_inner",-15,15,0);
         slider(root,"內螢幕底列左右位移","key_bottom_x_inner",-15,15,0);
         slider(root,"內螢幕底列上下位移","key_bottom_y_inner",-25,25,0);
+        root.addView(text("內螢幕英文獨立微調",15));
+        slider(root,"英文上下位移","en_y_inner",-45,45,0);
+        slider(root,"英文列距","en_pitch_inner",-15,15,0);
+        slider(root,"英文按鍵高度","en_h_inner",-20,20,0);
+        slider(root,"英文左右位移","en_x_inner",-15,15,0);
+        slider(root,"英文按鍵左右間隙","en_gap_inner",-6,15,0);
         root.addView(text("外螢幕位置微調（每格為鍵盤尺寸千分之一）",15));
         slider(root,"外螢幕上下位移","key_y_outer",-45,45,0);
         slider(root,"外螢幕列距","key_pitch_outer",-15,15,0);
@@ -178,11 +203,17 @@ public class MainActivity extends Activity {
         slider(root,"外螢幕整體左右位移","key_x_outer",-15,15,0);
         slider(root,"外螢幕底列左右位移","key_bottom_x_outer",-15,15,0);
         slider(root,"外螢幕底列上下位移","key_bottom_y_outer",-25,25,0);
+        root.addView(text("外螢幕英文獨立微調",15));
+        slider(root,"英文上下位移","en_y_outer",-45,45,0);
+        slider(root,"英文列距","en_pitch_outer",-15,15,0);
+        slider(root,"英文按鍵高度","en_h_outer",-20,20,0);
+        slider(root,"英文左右位移","en_x_outer",-15,15,0);
+        slider(root,"英文按鍵左右間隙","en_gap_outer",-6,15,0);
         Button resetKeys=new Button(this);resetKeys.setText("還原按鍵校準預設值");
         resetKeys.setOnClickListener(v->{
             SharedPreferences.Editor e=prefs.edit();
             for(String profile:new String[]{"inner","outer"})
-                for(String key:new String[]{"key_y_","key_pitch_","key_h_","key_gap_","key_x_","key_bottom_x_","key_bottom_y_"})e.remove(key+profile);
+                for(String key:new String[]{"key_y_","key_pitch_","key_h_","key_gap_","key_x_","key_bottom_x_","key_bottom_y_","en_y_","en_pitch_","en_h_","en_x_","en_gap_"})e.remove(key+profile);
             e.remove("key_width").remove("key_speed").apply();
             keyPreviewReady=false;recreate();
         });root.addView(resetKeys);
