@@ -25,16 +25,35 @@ public class BorderService extends AccessibilityService {
     static volatile String shadeStatus="通知欄同時顯示：尚未測試";
     // Only numeric geometry and boolean decisions, in memory. No package names,
     // notification contents, titles, text, screenshots or node inspection.
-    private static final java.util.ArrayDeque<String> shadeHistory=new java.util.ArrayDeque<>();
+    // Separate pinned slots: ordinary foreground transitions cannot overwrite panel samples.
+    private static String firstPanel="",lastPanel="",lastRecovery="",lastForeground="",ownPanel="";
     static volatile String shadeDiagnostics="尚無診斷紀錄";
     static void clearShadeDiagnostics(){
-        shadeHistory.clear();shadeDiagnostics="尚無診斷紀錄";
+        firstPanel=lastPanel=lastRecovery=lastForeground=ownPanel="";
+        shadeDiagnostics="尚無診斷紀錄";
+    }
+    private static void publishShade(){
+        String s="【跨 APP 首次系統面板】\n"+(firstPanel.isEmpty()?"尚未捕捉":firstPanel)+
+            "\n\n【跨 APP 最近系統面板】\n"+(lastPanel.isEmpty()?"尚未捕捉":lastPanel)+
+            "\n\n【最近恢復】\n"+(lastRecovery.isEmpty()?"尚未捕捉":lastRecovery)+
+            "\n\n【助手內部對照】\n"+(ownPanel.isEmpty()?"尚未捕捉":ownPanel)+
+            "\n\n【最近一般前景切換】\n"+(lastForeground.isEmpty()?"尚未捕捉":lastForeground);
+        if(!s.equals(shadeDiagnostics))shadeDiagnostics=s;
     }
     private static void recordShade(String s){
-        if(s.equals(shadeHistory.peekLast()))return;
-        while(shadeHistory.size()>=6)shadeHistory.removeFirst();
-        shadeHistory.addLast(s);
-        shadeDiagnostics=android.text.TextUtils.join("\n\n",shadeHistory);
+        if(s.startsWith("前景暫停"))lastForeground=s;
+        else if(s.startsWith("收起系統視窗"))lastRecovery=s;
+        else {if(firstPanel.isEmpty())firstPanel=s;lastPanel=s;}
+        publishShade();
+    }
+    private static void recordOwnPanel(String s){ownPanel=s;publishShade();}
+    private static String regionInfo(AccessibilityWindowInfo w){
+        if(Build.VERSION.SDK_INT<30)return "區域API不支援";
+        Region r=new Region();w.getRegionInScreen(r);
+        if(r.isEmpty())return "觸控區域空";
+        int count=0;RegionIterator it=new RegionIterator(r);Rect piece=new Rect();
+        while(count<128 && it.next(piece))count++;
+        return "觸控區域矩形="+count+(count==128?"+":"")+"；層級="+w.getLayer();
     }
     private String probeDiagnostic(){
         if(Build.VERSION.SDK_INT<30 || insetProbe==null || !insetProbe.isAttachedToWindow())return "備援未就緒";
@@ -173,6 +192,10 @@ public class BorderService extends AccessibilityService {
         Rect shadeBounds=new Rect();
         Rect focusedSystemBounds=new Rect();
         int focusedSystemCount=0, knownSystemCount=0;
+        String panelRegions="", imeRegion="IME視窗不存在";
+        boolean ownSystemFocused=false;
+        Rect ownSystemBounds=new Rect();
+        String probeBefore=shadeEnabled()?probeDiagnostic():"未啟用";
         java.util.ArrayList<Rect> systemCuts=new java.util.ArrayList<>();
         boolean partial=false;
         Rect visibleClip=null;
@@ -184,6 +207,10 @@ public class BorderService extends AccessibilityService {
                     if(type==AccessibilityWindowInfo.TYPE_SYSTEM){
                         Rect systemBounds=new Rect();w.getBoundsInScreen(systemBounds);
                         if(!systemBounds.isEmpty())systemCuts.add(systemBounds);
+                        if(shadeEnabled() && (w.isFocused() || w.isActive())){
+                            if(panelRegions.length()<220)panelRegions+=regionInfo(w)+"；";
+                            if(own){ownSystemFocused=true;ownSystemBounds.union(systemBounds);}
+                        }
                     }
                     if(type==AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER ||
                         (!own && type==AccessibilityWindowInfo.TYPE_APPLICATION &&
@@ -193,7 +220,10 @@ public class BorderService extends AccessibilityService {
                         Rect previousBounds=new Rect();w.getBoundsInScreen(previousBounds);
                         previousPresent=previousBounds.width()>=screen.width()*0.90f && !w.isInPictureInPictureMode();
                     }
-                    if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD && ime.isEmpty())w.getBoundsInScreen(ime);
+                    if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD && ime.isEmpty()){
+                        w.getBoundsInScreen(ime);
+                        if(shadeEnabled())imeRegion=regionInfo(w);
+                    }
                     if(!own && type==AccessibilityWindowInfo.TYPE_APPLICATION){
                         if(w.isFocused()){
                             if(focused!=null && focused.getId()!=w.getId())blocked=true;
@@ -260,7 +290,9 @@ public class BorderService extends AccessibilityService {
                         recordShade("暫停："+reason+"\n螢幕 "+dims(screen)+
                             "\n系統面板 "+dims(focusedSystemBounds)+"；已辨識 "+knownSystemCount+"/"+focusedSystemCount+
                             "\n原APP="+previousPresent+"；其他視窗="+splitOrUnknown+
-                            "\n鍵盤 "+dims(ime)+"；"+probeDiagnostic());
+                            "\n面板 "+panelRegions+
+                            "\n鍵盤 "+dims(ime)+"；"+imeRegion+
+                            "\n備援（判斷前）"+probeBefore+"；（判斷後）"+probeDiagnostic());
                     }
                     removeFrame();
                     shadeReport("未確認可見鍵盤區域，安全隱藏");
@@ -272,7 +304,8 @@ public class BorderService extends AccessibilityService {
             AccessibilityWindowInfo target=focused!=null?focused:active;
             // Input focus is more reliable than touch-active state while using a keyboard.
             if(target==null || !isAllowedWindow(target) || (active!=null && !isAllowedWindow(active)) || blocked){
-                if(shadeEnabled())recordShade("前景暫停：未確認允許視窗或系統限制；鍵盤 "+dims(ime)+"；"+probeDiagnostic());
+                if(shadeEnabled())recordShade("前景暫停：未確認允許視窗或系統限制；鍵盤 "+dims(ime)+"；"+probeBefore+
+                    "；焦點APP="+(focused!=null)+"；活動APP="+(active!=null)+"；限制="+blocked);
                 allowedWindow=-1;removeFrame();removeProbe();crossStatus("跨 APP｜前景未確認或系統視窗，暫停");return;
             }
             Rect appBounds=new Rect();target.getBoundsInScreen(appBounds);
@@ -294,6 +327,8 @@ public class BorderService extends AccessibilityService {
         } else {
             removeProbe();
             if(ime.isEmpty()){ime.set(MainActivity.getInsetIme());detection="系統鍵盤高度備援";}
+            if(shadeEnabled() && ownSystemFocused)recordOwnPanel("系統面板 "+dims(ownSystemBounds)+"；"+panelRegions+
+                "\n鍵盤 "+dims(ime)+"；"+imeRegion+"；來源="+detection);
         }
         if(ime.isEmpty()){
             if(own)removeFrame();else suspendDrawing();
@@ -315,7 +350,8 @@ public class BorderService extends AccessibilityService {
             shadeReport("已送出未被通知欄遮住的外框");
             recordShade("已送出裁切外框（不代表實際可見）\n螢幕 "+dims(screen)+
                 "\n系統面板 "+dims(focusedSystemBounds)+"\n鍵盤 "+dims(ime)+
-                "\n裁切 "+dims(visibleClip)+"；"+probeDiagnostic());
+                "\n裁切 "+dims(visibleClip)+"；"+panelRegions+"；"+imeRegion+
+                "\n備援（判斷前）"+probeBefore+"；（判斷後）"+probeDiagnostic());
         }else if(!last.equals(ime) || frame.isClipped()){
             last.set(ime);frame.setBounds(ime);
         }
