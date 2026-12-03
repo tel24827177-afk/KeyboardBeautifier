@@ -21,6 +21,16 @@ public class BorderService extends AccessibilityService {
     private View insetProbe;
     // Only window identity and package metadata; never read nodes or typed text.
     private int allowedWindow = -1;
+    private final android.util.SparseBooleanArray allowedWindows = new android.util.SparseBooleanArray();
+    static volatile String lastCrossStatus = "尚未測試跨 APP";
+    private void crossStatus(String s){status=s;lastCrossStatus=s;}
+    private void resetIdentity(){allowedWindow=-1;allowedWindows.clear();}
+    private boolean isAllowedWindow(AccessibilityWindowInfo w){
+        return w!=null && allowedWindows.get(w.getId(),false);
+    }
+    private void suspendDrawing(){
+        if(frame!=null){last.setEmpty();frame.setBounds(last);}
+    }
     private boolean crossEnabled(){return prefs!=null && prefs.getBoolean("global",false);}
     private static boolean allowedPackage(String p){
         return "com.openai.chatgpt".equals(p) || "jp.naver.line.android".equals(p)
@@ -67,57 +77,102 @@ public class BorderService extends AccessibilityService {
     static void refreshNow(){ BorderService s=instance; if(s!=null) s.handler.post(s::update); }
     @Override protected void onServiceConnected(){super.onServiceConnected(); instance=this; wm=(WindowManager)getSystemService(WINDOW_SERVICE); prefs=getSharedPreferences("visual",MODE_PRIVATE); handler.removeCallbacks(poll); handler.post(poll);}
     @Override public void onAccessibilityEvent(AccessibilityEvent event){
-        // Only window-state metadata used for the explicitly enabled cross-app allowlist.
-        if(crossEnabled() && event!=null && event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){
-            CharSequence pkg=event.getPackageName();
-            String p=pkg==null?"":pkg.toString();
-            String ime=android.provider.Settings.Secure.getString(getContentResolver(),android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
-            boolean keyboard=ime!=null && ime.startsWith(p+"/");
-            if(!keyboard && !getPackageName().equals(p)){
-                allowedWindow=allowedPackage(p)?event.getWindowId():-1;
-                if(allowedWindow<0){removeFrame();removeProbe();}
+        // Associate package metadata with individual windows. Never inspect event text or nodes.
+        if(crossEnabled() && event!=null){
+            int id=event.getWindowId();
+            if(event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+                (event.getWindowChanges() & AccessibilityEvent.WINDOWS_CHANGE_REMOVED)!=0){
+                allowedWindows.delete(id);
+                if(allowedWindow==id)allowedWindow=-1;
+            } else if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && id>=0){
+                CharSequence pkg=event.getPackageName();
+                if(pkg!=null){
+                    if(allowedPackage(pkg.toString())) allowedWindows.put(id,true);
+                    else {
+                        allowedWindows.delete(id);
+                        if(allowedWindow==id)allowedWindow=-1;
+                    }
+                }
             }
         }
-        if(MainActivity.testVisible || crossEnabled()) update();
+        // Coalesce bursts of IME/overlay/window events; polling remains as backup.
+        handler.removeCallbacks(refreshTask);handler.postDelayed(refreshTask,45);
     }
+    private final Runnable refreshTask=()->update();
     private void removeFrame(){
         if(frame!=null){try{wm.removeViewImmediate(frame);}catch(RuntimeException ignored){} frame=null;} last.setEmpty();
     }
     private void update(){
         if(prefs==null || wm==null)return;
         boolean own=MainActivity.testVisible;
-        if(!prefs.getBoolean("enabled",false) || !unlocked() || (!own && (!crossEnabled() || allowedWindow<0))){
-            removeFrame();removeProbe();if(!unlocked() || !crossEnabled())allowedWindow=-1;
-            status="服務已啟用｜外框關閉或未進入允許的 APP"; return;
+        if(!prefs.getBoolean("enabled",false) || !unlocked() || (!own && !crossEnabled())){
+            removeFrame();removeProbe();resetIdentity();
+            status="服務已啟用｜外框關閉或跨 APP 未啟用";return;
         }
         Rect screen;
         if(Build.VERSION.SDK_INT>=30) screen=wm.getCurrentWindowMetrics().getBounds();
         else {android.util.DisplayMetrics dm=new android.util.DisplayMetrics();wm.getDefaultDisplay().getRealMetrics(dm);screen=new Rect(0,0,dm.widthPixels,dm.heightPixels);}
         Rect ime=new Rect();
         String detection="視窗清單";
-        boolean confirmed=own, otherFocused=false;
+        AccessibilityWindowInfo focused=null,active=null;
+        boolean blocked=false;
         try {
             List<AccessibilityWindowInfo> windows=getWindows();
-            if(windows!=null) for(AccessibilityWindowInfo w:windows){
-                if(w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD && ime.isEmpty())w.getBoundsInScreen(ime);
-                if(!own && w.getType()==AccessibilityWindowInfo.TYPE_APPLICATION){
-                    if(w.getId()==allowedWindow && (w.isActive() || w.isFocused())) {
-                        Rect b=new Rect();w.getBoundsInScreen(b);
-                        confirmed=b.width()>=screen.width()*0.90f;
-                    } else if(w.isFocused() || w.isActive()) otherFocused=true;
+            if(windows!=null) {
+                for(AccessibilityWindowInfo w:windows){
+                    int type=w.getType();
+                    if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD && ime.isEmpty())w.getBoundsInScreen(ime);
+                    if(!own && type==AccessibilityWindowInfo.TYPE_APPLICATION){
+                        if(w.isFocused()){
+                            if(focused!=null && focused.getId()!=w.getId())blocked=true;
+                            focused=w;
+                        }
+                        if(w.isActive()){
+                            if(active!=null && active.getId()!=w.getId())blocked=true;
+                            active=w;
+                        }
+                    } else if(!own && ((type==AccessibilityWindowInfo.TYPE_SYSTEM && (w.isFocused() || w.isActive()))
+                       || type==AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER))blocked=true;
+                }
+                // Discard identity when a previously seen window disappears.
+                for(int i=allowedWindows.size()-1;i>=0;i--){
+                    int id=allowedWindows.keyAt(i);boolean present=false;
+                    for(AccessibilityWindowInfo w:windows)if(w.getId()==id && w.getType()==AccessibilityWindowInfo.TYPE_APPLICATION){present=true;break;}
+                    if(!present && id!=allowedWindow) {
+                        // Removal events also invalidate IDs; keep pending event identities until next removal.
+                        // Limit retained entries to avoid retaining a long history.
+                        if(allowedWindows.size()>24)allowedWindows.delete(id);
+                    }
                 }
             }
-        } catch(RuntimeException e){ime.setEmpty();if(!own)confirmed=false;}
-        if(!confirmed || otherFocused){removeFrame();removeProbe();status="跨 APP｜前景視窗未確認";return;}
-        if(own){
-            removeProbe();
-            if(ime.isEmpty()){ime.set(MainActivity.getInsetIme()); detection="系統鍵盤高度備援";}
-        } else if(ime.isEmpty()){
+        } catch(RuntimeException e){ime.setEmpty();blocked=true;}
+        if(!own){
+            AccessibilityWindowInfo target=focused!=null?focused:active;
+            // Input focus is more reliable than touch-active state while using a keyboard.
+            if(target==null || !isAllowedWindow(target) || (active!=null && !isAllowedWindow(active)) || blocked){
+                allowedWindow=-1;removeFrame();removeProbe();crossStatus("跨 APP｜前景未確認或系統視窗，暫停");return;
+            }
+            Rect appBounds=new Rect();target.getBoundsInScreen(appBounds);
+            if(appBounds.width()<screen.width()*0.90f || target.isInPictureInPictureMode()){
+                allowedWindow=-1;removeFrame();removeProbe();crossStatus("跨 APP｜非全寬視窗，暫停");return;
+            }
+            if(allowedWindow!=target.getId()){removeFrame();removeProbe();allowedWindow=target.getId();}
+            // Keep a single passive probe attached while the confirmed app stays in front.
             ensureProbe();
-            ime.set(probeBounds(screen));
-            detection="跨 APP 高度備援";
-        } else {removeProbe();}
-        if(ime.isEmpty()){removeFrame();status="等待鍵盤彈出｜視窗及高度皆未偵測";return;}
+            if(ime.isEmpty()){
+                ime.set(probeBounds(screen));
+                detection="跨 APP 高度備援";
+            }
+        } else {
+            removeProbe();
+            if(ime.isEmpty()){ime.set(MainActivity.getInsetIme());detection="系統鍵盤高度備援";}
+        }
+        if(ime.isEmpty()){
+            if(own)removeFrame();else suspendDrawing();
+            String s="等待鍵盤彈出｜視窗及高度皆未偵測";
+            if(own)status=s;else crossStatus(s);
+            return;
+        }
         if(!ime.intersect(screen)||ime.height()<40||ime.height()>screen.height()*0.90f){removeFrame();status="鍵盤範圍異常，已停止外框";return;}
         if(frame==null){
             frame=new FrameView(this,prefs); frame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -127,12 +182,13 @@ public class BorderService extends AccessibilityService {
             try {wm.addView(frame,lp);} catch(RuntimeException e){frame=null;status="系統拒絕外框視窗";return;}
         }
         if(!last.equals(ime)){last.set(ime);frame.setBounds(ime);}
-        status="已偵測鍵盤："+ime.width()+" × "+ime.height()+" px｜"+detection+"｜外框已送出";
+        String s="已偵測鍵盤："+ime.width()+" × "+ime.height()+" px｜"+detection+"｜外框已送出";
+        if(own)status=s;else crossStatus(s);
     }
     @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);removeFrame();removeProbe();refreshNow();}
-    @Override public void onInterrupt(){allowedWindow=-1;removeFrame();removeProbe();}
+    @Override public void onInterrupt(){resetIdentity();removeFrame();removeProbe();}
     @Override public boolean onUnbind(android.content.Intent intent){cleanup();return super.onUnbind(intent);}
-    private void cleanup(){handler.removeCallbacksAndMessages(null);removeFrame();removeProbe();allowedWindow=-1;if(instance==this)instance=null;status="服務未啟用：請先開啟無障礙設定";}
+    private void cleanup(){handler.removeCallbacksAndMessages(null);removeFrame();removeProbe();resetIdentity();if(instance==this)instance=null;status="服務未啟用：請先開啟無障礙設定";}
     @Override public void onDestroy(){cleanup();super.onDestroy();}
     private static class FrameView extends View {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG); private final Rect bounds=new Rect(); private final RectF draw=new RectF(); private final int[] loc=new int[2]; private final Matrix rotate=new Matrix(); private final SharedPreferences prefs;

@@ -32,11 +32,13 @@ public class MainActivity extends Activity {
     }
     private SharedPreferences prefs;
     private TextView status;
+    private TextView crossHistory;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             updateInsetIme();
             if (status != null) status.setText(BorderService.status);
+            if(crossHistory!=null)crossHistory.setText("最近跨 APP 狀態："+BorderService.lastCrossStatus);
             if (testVisible) handler.postDelayed(this, 350);
         }
     };
@@ -61,7 +63,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST03｜跨 APP 外框測試。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST04｜跨 APP 穩定性修正。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -78,6 +80,7 @@ public class MainActivity extends Activity {
                 .setOnCancelListener(d->global.setChecked(false)).show();
         });root.addView(global);
         status = text(BorderService.status, 14); root.addView(status);
+        crossHistory=text("最近跨 APP 狀態："+BorderService.lastCrossStatus,13);root.addView(crossHistory);
         Button pick = new Button(this); pick.setText("切換輸入法（百度／三星／Gboard）"); pick.setOnClickListener(v -> ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker()); root.addView(pick);
         slider(root,"外框寬度（dp）","width",1,12,3);
         slider(root,"流動速度","speed",0,10,4);
