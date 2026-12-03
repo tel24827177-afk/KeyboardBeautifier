@@ -15,6 +15,13 @@ import android.text.InputType;
 public class MainActivity extends Activity {
     static volatile boolean testVisible = false;
     static volatile boolean keyPreviewReady=false;
+    static volatile boolean numericPreview=false;
+    private Switch numericManual;
+    private static final java.util.LinkedHashMap<String,String> layoutSamples=new java.util.LinkedHashMap<>();
+    private void stopNumericPreview(){
+        numericPreview=false;
+        if(numericManual!=null && numericManual.isChecked())numericManual.setChecked(false);
+    }
     private boolean previewArmed=false;
     private Switch keyPreviewSwitch;
     private TextView keyPreviewStatus;
@@ -23,6 +30,7 @@ public class MainActivity extends Activity {
         boolean baidu=ime!=null && ime.startsWith("com.baidu.input/");
         keyPreviewReady=previewArmed && testVisible && hasWindowFocus() && baidu &&
             getCurrentFocus() instanceof EditText && !insetIme.isEmpty();
+        if(!keyPreviewReady && numericPreview)stopNumericPreview();
         if(keyPreviewStatus!=null){
             String s=!previewArmed?"個別按鍵：未啟用":
                 !baidu?"個別按鍵：請切換百度輸入法":
@@ -115,7 +123,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST14｜數字鍵盤與外螢幕子類型自動切換實驗。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST15｜鍵盤布局結構診斷與符號誤判修正。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -161,7 +169,7 @@ public class MainActivity extends Activity {
         Button pick = new Button(this); pick.setText("切換輸入法（百度／三星／Gboard）"); pick.setOnClickListener(v -> ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker()); root.addView(pick);
         slider(root,"外框寬度（dp）","width",1,12,3);
         slider(root,"流動速度","speed",0,10,4);
-        root.addView(text("TEST14｜中英文及數字個別按鍵美化",18));
+        root.addView(text("TEST15｜中英文及數字個別按鍵美化",18));
         keyPreviewSwitch=new Switch(this);
         keyPreviewSwitch.setText("百度中英文個別按鍵七彩邊框（記住設定）");
         previewArmed=prefs.getBoolean("keys_preview",false);
@@ -176,19 +184,19 @@ public class MainActivity extends Activity {
         crossKeys.setOnCheckedChangeListener((b,on)->{
             if(!on){prefs.edit().putBoolean("keys_cross",false).apply();BorderService.refreshNow();return;}
             new android.app.AlertDialog.Builder(this).setTitle("啟用中英文跨 APP 測試？")
-                .setMessage("僅 ChatGPT、LINE、Google 訊息，須同時開啟跨 APP 美化及個別按鍵開關。內螢幕可按高度估算，外螢幕可手動或在兩個不同子類型校準後試用自動。數字鍵盤依高度及底部間距估算。不能自動辨識手寫、語音或其他同高度布局；切換前請暫停個別按鍵。僅繪透明邊線，不讀取文字、不攔截觸控。避免登入、付款、密碼及驗證畫面。")
+                .setMessage("僅 ChatGPT、LINE、Google 訊息，須同時開啟跨 APP 美化及個別按鍵開關。內螢幕可按高度估算，外螢幕可手動或在兩個不同子類型校準後試用自動。數字與符號共用高度，跨 APP 暫不套用數字框。不能自動辨識手寫、語音或其他同高度布局；切換前請暫停個別按鍵。僅繪透明邊線，不讀取文字、不攔截觸控。避免登入、付款、密碼及驗證畫面。")
                 .setPositiveButton("啟用",(d,w)->{prefs.edit().putBoolean("keys_cross",true).apply();BorderService.refreshNow();})
                 .setNegativeButton("取消",(d,w)->crossKeys.setChecked(false))
                 .setOnCancelListener(d->crossKeys.setChecked(false)).show();
         });root.addView(crossKeys);
-        root.addView(text("內螢幕中英文依高度估算；外螢幕可手動選擇，或校準兩個不同的 Android 子類型後試用自動模式。若百度不回報不同子類型，不能自動辨識。數字依獨立高度及底部間距估算。手寫、語音及其他布局請暫停。",13));
+        root.addView(text("內螢幕中英文依高度估算；外螢幕可手動選擇，或校準兩個不同的 Android 子類型後試用自動模式。若百度不回報不同子類型，不能自動辨識。數字與符號共用高度，停止自動套用數字框；本頁可手動預覽數字。手寫、語音及其他布局請暫停。",13));
         layoutSelector(root,"內螢幕按鍵布局","key_mode_inner",new String[]{"依高度自動（實驗）","固定中文注音","固定英文 QWERTY","暫停個別按鍵"});
         layoutSelector(root,"外螢幕按鍵布局","key_mode_outer",new String[]{"暫停個別按鍵","中文注音 48 格","英文 QWERTY 35 格","依已校準子類型自動（實驗）"});
         Switch numeric=new Switch(this);
-        numeric.setText("數字鍵盤獨立七彩邊框（高度及底部間距辨識）");
+        numeric.setText("允許本頁數字鍵盤手動預覽");
         numeric.setChecked(prefs.getBoolean("keys_numeric",true));
         numeric.setOnCheckedChangeListener((b,on)->{
-            prefs.edit().putBoolean("keys_numeric",on).apply();BorderService.refreshNow();
+            prefs.edit().putBoolean("keys_numeric",on).apply();if(!on)stopNumericPreview();BorderService.refreshNow();
         });root.addView(numeric);
         keyPreviewStatus=text("個別按鍵：未啟用",13);root.addView(keyPreviewStatus);
         slider(root,"個別按鍵邊框寬度（dp）","key_width",1,4,2);
@@ -242,6 +250,43 @@ public class MainActivity extends Activity {
             keyPreviewReady=false;recreate();
         });root.addView(resetKeys);
         EditText field = new EditText(this); field.setHint("點此測試：你好 ABC 123"); field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); field.setMinLines(2); field.setSaveEnabled(false); field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO); root.addView(field);
+        root.addView(text("TEST15 布局診斷（只在本頁手動採樣；不讀文字或按鍵，不截圖）",16));
+        numericManual=new Switch(this);
+        numericManual.setText("目前是數字鍵盤：手動預覽（切換符號前關閉）");
+        numericManual.setFocusable(false);
+        numericManual.setChecked(false);
+        numericManual.setOnCheckedChangeListener((b,on)->{
+            numericPreview=on && keyPreviewReady && prefs.getBoolean("keys_numeric",true);
+            if(on && !numericPreview)numericManual.setChecked(false);
+            BorderService.refreshNow();
+        });root.addView(numericManual);
+        final String[] labels={"中文注音","英文 QWERTY","數字","一般標點","中文符號","英文符號","表情","網路符號","手寫","語音"};
+        Spinner sampleMode=new Spinner(this);sampleMode.setFocusable(false);
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels);
+        sampleMode.setAdapter(adapter);root.addView(sampleMode);
+        TextView sampleResult=text("尚未採樣",13);
+        Runnable showSamples=()->{
+            StringBuilder report=new StringBuilder();
+            for(java.util.Map.Entry<String,String> entry:layoutSamples.entrySet())
+                report.append(entry.getKey()).append("：").append(entry.getValue()).append("\n");
+            sampleResult.setText(report.length()==0?"尚未採樣":report.toString());
+        };
+        Button sample=new Button(this);sample.setFocusable(false);sample.setText("記錄目前布局結構");
+        sample.setOnClickListener(v->{
+            updateInsetIme();updateKeyPreview();
+            if(!keyPreviewReady || getCurrentFocus()!=field){
+                Toast.makeText(this,"請點測試欄，保持百度鍵盤開啟",Toast.LENGTH_SHORT).show();return;
+            }
+            android.graphics.Rect bounds=getWindowManager().getCurrentWindowMetrics().getBounds();
+            String screen=bounds.width()/(float)bounds.height()>.72f?"內螢幕":"外螢幕";
+            String label=labels[sampleMode.getSelectedItemPosition()];
+            stopNumericPreview();
+            layoutSamples.put(screen+" "+label,BorderService.sampleLayout());
+            showSamples.run();BorderService.refreshNow();
+        });root.addView(sample);
+        Button clearSamples=new Button(this);clearSamples.setFocusable(false);clearSamples.setText("清除布局診斷");
+        clearSamples.setOnClickListener(v->{layoutSamples.clear();showSamples.run();});root.addView(clearSamples);
+        root.addView(sampleResult);showSamples.run();
         root.addView(text("外螢幕自動切換校準：在上方測試欄彈出百度注音後按記錄中文，再切換英文按記錄英文。只有兩個不同且非空的系統子類型才會啟用自動辨識。",13));
         for(String lang:new String[]{"zh","en"}){
             Button capture=new Button(this);capture.setFocusable(false);
@@ -282,12 +327,12 @@ public class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); testVisible=true; handler.removeCallbacks(tick); handler.post(tick); BorderService.refreshNow(); }
     @Override public void onWindowFocusChanged(boolean hasFocus){
         super.onWindowFocusChanged(hasFocus);
-        if(!hasFocus)keyPreviewReady=false;
+        if(!hasFocus){keyPreviewReady=false;stopNumericPreview();}
         else {updateInsetIme();updateKeyPreview();}
         BorderService.refreshNow();
     }
     @Override protected void onPause() {
-        testVisible=false;keyPreviewReady=false;
+        testVisible=false;keyPreviewReady=false;stopNumericPreview();
         insetIme.setEmpty();handler.removeCallbacks(tick);BorderService.refreshNow();super.onPause();
     }
 }

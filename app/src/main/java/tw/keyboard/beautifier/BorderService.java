@@ -44,11 +44,12 @@ public class BorderService extends AccessibilityService {
         float height=ime.height()/(float)screen.height();
         float bottomGap=(screen.bottom-ime.bottom)/(float)screen.height();
         boolean inner=aspect>.72f && aspect<.99f,outer=aspect>.37f && aspect<.49f;
-        // Numeric screenshots have a distinct bottom gap as well as height.
-        // Never infer numeric from height alone or from stale geometry.
-        if(prefs.getBoolean("keys_numeric",true) && bottomGap>.035f && bottomGap<.07f){
-            if(inner && prefs.getInt("key_mode_inner",0)!=3 && Math.abs(height-.312f)<.013f)return 5;
-            if(outer && prefs.getInt("key_mode_outer",0)!=0 && Math.abs(height-.379f)<.014f)return 6;
+        // TEST15: numeric and symbols share this geometry. Only a deliberate,
+        // foreground test-page preview may use the numeric template.
+        if(MainActivity.testVisible && MainActivity.keyPreviewReady && MainActivity.numericPreview
+                && prefs.getBoolean("keys_numeric",true) && bottomGap>.035f && bottomGap<.07f){
+            if(inner && Math.abs(height-.312f)<.013f)return 5;
+            if(outer && Math.abs(height-.379f)<.014f)return 6;
         }
         if(Math.abs(bottomGap)>.008f)return 0;
         if(aspect>.72f && aspect<.99f){
@@ -72,6 +73,67 @@ public class BorderService extends AccessibilityService {
             }
         }
         return 0;
+    }
+    // Single user-initiated sample, only on the assistant's own dummy field.
+    // Aggregate geometry only; never access text, descriptions, input events,
+    // screenshots, active application roots or network. No background sampling.
+    static String sampleLayout(){
+        BorderService svc=instance;
+        if(svc==null)return "無障礙服務未啟用";
+        if(!MainActivity.testVisible || !MainActivity.keyPreviewReady ||
+                !svc.unlocked() || !svc.baiduSelected())return "請在本頁開啟百度測試鍵盤";
+        try{
+            List<AccessibilityWindowInfo> windows=svc.getWindows();
+            if(windows==null)return "系統未提供視窗清單";
+            AccessibilityWindowInfo keyboard=null;
+            int count=0;
+            for(AccessibilityWindowInfo w:windows){
+                if(w.getType()==AccessibilityWindowInfo.TYPE_SYSTEM && (w.isFocused()||w.isActive()))
+                    return "系統面板開啟，已停止採樣";
+                if(w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD){keyboard=w;count++;}
+            }
+            if(count!=1)return "IME 視窗數："+count+"；無法確認單一鍵盤結構";
+            Rect bounds=new Rect();keyboard.getBoundsInScreen(bounds);
+            if(bounds.isEmpty())return "IME 視窗範圍無效";
+            android.view.accessibility.AccessibilityNodeInfo node=keyboard.getRoot();
+            if(node==null)return "IME 視窗存在，但未提供根節點";
+            try{
+                CharSequence pkg=node.getPackageName();
+                if(pkg==null || !"com.baidu.input".contentEquals(pkg))
+                    return "IME 根節點來源未確認，停止採樣";
+                int[] counts=new int[3]; // visited, visible geometric leaves, truncated
+                int[] bins=new int[20];
+                sampleGeometry(node,bounds,0,counts,bins);
+                return "IME "+bounds.width()+"×"+bounds.height()+"｜根子節點 "+node.getChildCount()+
+                    "｜節點總數 "+counts[0]+"｜可見末端 "+counts[1]+
+                    "｜高度分區計數 "+java.util.Arrays.toString(bins)+
+                    (counts[2]!=0?"｜已達採樣上限":"");
+            }finally{node.recycle();}
+        }catch(RuntimeException e){return "系統未提供可用結構或採樣失敗";}
+    }
+    private static void sampleGeometry(android.view.accessibility.AccessibilityNodeInfo node,
+            Rect bounds,int depth,int[] counts,int[] bins){
+        if(!MainActivity.testVisible || !MainActivity.keyPreviewReady || counts[0]>=160 || depth>7){
+            counts[2]=1;return;
+        }
+        CharSequence pkg=node.getPackageName();
+        if(pkg==null || !"com.baidu.input".contentEquals(pkg))return;
+        counts[0]++;
+        int children=node.getChildCount();
+        if(children==0){
+            Rect r=new Rect();node.getBoundsInScreen(r);
+            if(node.isVisibleToUser() && bounds.contains(r) && r.width()>0 && r.height()>0){
+                counts[1]++;
+                int bin=Math.max(0,Math.min(19,(int)(20L*(r.centerY()-bounds.top)/bounds.height())));
+                bins[bin]++;
+            }
+            return;
+        }
+        for(int i=0;i<children;i++){
+            if(counts[0]>=160 || i>=80){counts[2]=1;break;}
+            android.view.accessibility.AccessibilityNodeInfo child=node.getChild(i);
+            if(child!=null){try{sampleGeometry(child,bounds,depth+1,counts,bins);}finally{child.recycle();}}
+        }
     }
     private View insetProbe;
     private SurfaceControlViewHost attachedHost;
