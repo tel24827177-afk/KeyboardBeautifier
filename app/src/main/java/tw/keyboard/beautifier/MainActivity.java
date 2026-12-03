@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     private TextView shadeHistory;
     private TextView diagnostics;
     private TextView attachmentHistory;
+    private TextView displayHistory;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -47,6 +48,7 @@ public class MainActivity extends Activity {
             if(shadeHistory!=null)shadeHistory.setText(BorderService.shadeStatus);
             if(diagnostics!=null)diagnostics.setText(BorderService.shadeDiagnostics);
             if(attachmentHistory!=null)attachmentHistory.setText(BorderService.attachStatus);
+            if(displayHistory!=null)displayHistory.setText(BorderService.displayStatus);
             if (testVisible) handler.postDelayed(this, 350);
         }
     };
@@ -71,7 +73,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST09｜IME 視窗附加圖層實驗。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST10｜顯示器附加圖層實驗。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -102,6 +104,14 @@ public class MainActivity extends Activity {
         });root.addView(attachment);
         root.addView(text("只有系統提供有效 IME 視窗 ID 時嘗試附加；百度缺少 ID 時沿用原高度備援。無法確認前景或遮蔽區域時仍隱藏。關閉即可回到 TEST08。",13));
         attachmentHistory=text(BorderService.attachStatus,13);root.addView(attachmentHistory);
+        Switch displayAttach=new Switch(this);
+        displayAttach.setText("Android 14+ 顯示器附加圖層（實驗）");
+        displayAttach.setChecked(prefs.getBoolean("attach_display",false));
+        displayAttach.setOnCheckedChangeListener((b,on)->{
+            prefs.edit().putBoolean("attach_display",on).apply();BorderService.refreshNow();
+        });root.addView(displayAttach);
+        root.addView(text("不需要 IME 視窗 ID，優先於視窗附加；仍須確認前景與可見範圍。系統面板回報全螢幕遮蔽時仍隱藏。關閉即回 TEST09。",13));
+        displayHistory=text(BorderService.displayStatus,13);root.addView(displayHistory);
         status = text(BorderService.status, 14); root.addView(status);
         crossHistory=text("最近跨 APP 狀態："+BorderService.lastCrossStatus,13);root.addView(crossHistory);
         recoveryHistory=text(BorderService.recoveryStatus,13);root.addView(recoveryHistory);

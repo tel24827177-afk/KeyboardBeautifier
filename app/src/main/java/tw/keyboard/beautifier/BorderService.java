@@ -26,6 +26,50 @@ public class BorderService extends AccessibilityService {
     private int attachedId=-1, attachedDisplay=-1;
     private final Rect attachedBounds=new Rect();
     private long attachmentRetryAfter=0;
+    private boolean displayAttached=false;
+    static volatile String displayStatus="顯示器附加：尚未測試";
+    private boolean displayEnabled(){return prefs!=null && prefs.getBoolean("attach_display",false);}
+    @android.annotation.TargetApi(34)
+    private boolean drawDisplayAttached(Rect screen,Rect ime,Rect clip,java.util.List<Rect> cuts){
+        if(Build.VERSION.SDK_INT<34 || !displayEnabled() || screen.left!=0 || screen.top!=0)return false;
+        // Reuse only the current default display, never draw on another physical display.
+        android.hardware.display.DisplayManager dm=(android.hardware.display.DisplayManager)getSystemService(DISPLAY_SERVICE);
+        Display display=dm==null?null:dm.getDisplay(Display.DEFAULT_DISPLAY);
+        if(display==null)return false;
+        android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+        display.getRealMetrics(metrics);
+        if(metrics.widthPixels!=screen.width() || metrics.heightPixels!=screen.height()){
+            displayStatus="顯示器附加：尺寸不一致，使用原外框";return false;
+        }
+        if(displayAttached && attachedHost!=null && attachedBounds.equals(screen)){
+            attachedFrame.setGeometry(ime,clip,cuts);return true;
+        }
+        releaseAttached();
+        if(SystemClock.uptimeMillis()<attachmentRetryAfter)return false;
+        try{
+            Context dc=createDisplayContext(display);
+            attachedHost=new SurfaceControlViewHost(dc,display,(IBinder)null);
+            attachedFrame=new FrameView(dc,prefs,true);
+            attachedFrame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            attachedFrame.setFocusable(false);attachedFrame.setClickable(false);
+            // Keep content blank until the empty touch region is configured.
+            attachedHost.setView(attachedFrame,screen.width(),screen.height());
+            AttachedSurfaceControl rootSurface=attachedFrame.getRootSurfaceControl();
+            if(rootSurface==null)throw new IllegalStateException("Touchable region unavailable");
+            rootSurface.setTouchableRegion(new Region());
+            attachedPackage=attachedHost.getSurfacePackage();
+            if(attachedPackage==null)throw new IllegalStateException("Surface package unavailable");
+            attachedSurface=attachedPackage.getSurfaceControl();
+            if(attachedSurface==null || !attachedSurface.isValid())throw new IllegalStateException("Surface unavailable");
+            attachAccessibilityOverlayToDisplay(display.getDisplayId(),attachedSurface);
+            displayAttached=true;attachedDisplay=display.getDisplayId();attachedBounds.set(screen);
+            attachedFrame.setGeometry(ime,clip,cuts);
+            return true;
+        }catch(RuntimeException|LinkageError ex){
+            releaseAttached();attachmentRetryAfter=SystemClock.uptimeMillis()+3000;
+            displayStatus="顯示器附加：建立失敗，使用原外框";return false;
+        }
+    }
     private long shadeProbeUntil=0;
     static volatile String attachStatus="視窗附加：尚未測試";
     private boolean attachEnabled(){return prefs!=null && prefs.getBoolean("attach_ime",false);}
@@ -39,12 +83,12 @@ public class BorderService extends AccessibilityService {
         if(attachedPackage!=null){try{attachedPackage.release();}catch(RuntimeException ignored){}}
         if(attachedHost!=null){try{attachedHost.release();}catch(RuntimeException ignored){}}
         attachedHost=null;attachedPackage=null;attachedSurface=null;
-        attachedId=attachedDisplay=-1;attachedBounds.setEmpty();
+        attachedId=attachedDisplay=-1;attachedBounds.setEmpty();displayAttached=false;
     }
     @android.annotation.TargetApi(34)
     private boolean drawAttached(int id,int displayId,Rect ime){
         if(Build.VERSION.SDK_INT<34 || !attachEnabled() || id<0 || ime.isEmpty())return false;
-        if(attachedHost!=null && attachedId==id && attachedDisplay==displayId && attachedBounds.equals(ime)){
+        if(!displayAttached && attachedHost!=null && attachedId==id && attachedDisplay==displayId && attachedBounds.equals(ime)){
             attachedFrame.invalidate();return true;
         }
         releaseAttached();
@@ -371,6 +415,7 @@ public class BorderService extends AccessibilityService {
                             "\n備援（判斷前）"+probeBefore+"；（判斷後）"+probeDiagnostic());
                     }
                     removeFrame();
+                    if(displayEnabled())displayStatus="顯示器附加：面板可見區域無法確認，暫停（不強制繪圖）";
                     if(attachEnabled())attachStatus="視窗附加：系統面板遮蔽或缺少可驗證視窗，暫停｜"+probeDiagnostic();
                     shadeReport("未確認可見鍵盤區域，安全隱藏");
                     crossStatus("系統視窗開啟｜外框暫停，收起後重新偵測");
@@ -414,6 +459,25 @@ public class BorderService extends AccessibilityService {
             return;
         }
         if(!ime.intersect(screen)||ime.height()<40||ime.height()>screen.height()*0.90f){removeFrame();status="鍵盤範圍異常，已停止外框";return;}
+        // Display attachment changes rendering only, not foreground or occlusion authorization.
+        // The pre-existing checks above must pass; partial mode uses the same clip and cuts.
+        if(!own && displayEnabled() && Build.VERSION.SDK_INT>=34 &&
+                drawDisplayAttached(screen,ime,partial?visibleClip:null,
+                    partial?systemCuts:java.util.Collections.emptyList())){
+            removeLegacyFrame();
+            displayStatus="顯示器附加：已提交非觸控圖層（實際可見待確認）";
+            if(partial){
+                shadeReport("顯示器附加：已送出裁切外框");
+                recordShade("顯示器附加裁切（可見待確認）｜鍵盤 "+dims(ime)+"｜裁切 "+dims(visibleClip));
+            } else if(recovering()){
+                recoveries++;recoveryUntil=0;reportRecovery();
+                if(shadeEnabled())recordShade("收起系統視窗：已恢復顯示器附加外框 "+dims(ime));
+            }
+            crossStatus("已偵測鍵盤："+ime.width()+" × "+ime.height()+" px｜顯示器附加");
+            return;
+        }
+        if(!own && !displayEnabled())displayStatus="顯示器附加：關閉";
+        if(displayAttached)releaseAttached();
         // Only a currently confirmed normal IME window can receive an attached surface.
         // In partial shade mode keep the existing guarded clip renderer instead.
         if(!own && !partial && attachEnabled() && Build.VERSION.SDK_INT>=34 && imeId>=0
