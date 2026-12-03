@@ -529,7 +529,59 @@ public class BorderService extends AccessibilityService {
     private static class FrameView extends View {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG); private final Rect bounds=new Rect(); private final RectF draw=new RectF(); private final int[] loc=new int[2]; private final Matrix rotate=new Matrix(); private final SharedPreferences prefs;
         private final int[] colors={0xffff3232,0xffffc900,0xff4cff47,0xff00e5ff,0xff5966ff,0xffff38d8,0xffff3232};
+        // TEST11: transparent outline-only calibration for the user's Baidu Zhuyin layout.
+        // Only the assistant's own focused test field; no node/text/keypress inspection.
+        private final Paint keyPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF keyRect=new RectF();
+        private final float[] hsv={0f,0.93f,1f};
         private final boolean localCoordinates;
+        private void drawKey(Canvas canvas,float l,float t,float r,float b,float stroke,float radius,float hue){
+            if(r-l<stroke*3 || b-t<stroke*3)return;
+            keyRect.set(l+stroke/2,t+stroke/2,r-stroke/2,b-stroke/2);
+            hsv[0]=(hue%360f+360f)%360f;
+            keyPaint.setColor(Color.HSVToColor(hsv));
+            keyPaint.setStyle(Paint.Style.STROKE);keyPaint.setStrokeWidth(stroke);
+            canvas.drawRoundRect(keyRect,radius,radius,keyPaint);
+        }
+        private void drawKeyPreview(Canvas canvas,int speed){
+            if(localCoordinates || clip!=null || !MainActivity.keyPreviewReady ||
+                !prefs.getBoolean("keys_preview",false) ||
+                !bounds.equals(MainActivity.getInsetIme()))return;
+            float kw=bounds.width(),kh=bounds.height();
+            float ratio=kw/kh;
+            if(ratio<0.75f || ratio>3.1f)return;
+            boolean inner=ratio>1.6f;
+            String profile=inner?"inner":"outer";
+            float x=bounds.left-loc[0],y=bounds.top-loc[1];
+            float density=getResources().getDisplayMetrics().density;
+            float stroke=prefs.getInt("key_width",2)*density;
+            float radius=5*density;
+            float top=(inner?.207f:.178f)+prefs.getInt("key_y_"+profile,0)/1000f;
+            float pitch=(inner?.128f:.137f)+prefs.getInt("key_pitch_"+profile,0)/1000f;
+            float height=(inner?.106f:.122f)+prefs.getInt("key_h_"+profile,0)/1000f;
+            float gap=(inner?.008f:.009f)+prefs.getInt("key_gap_"+profile,0)/1000f;
+            // Only draw the calibrated grid when all outlines fit inside the keyboard.
+            if(top<.08f || top+4*pitch+height>.96f || height<=.04f ||
+                pitch<=height || gap<.001f || gap>.035f)return;
+            float phase=speed==0?0:(SystemClock.uptimeMillis()%600000L)*speed*.025f%360f;
+            int save=canvas.save();canvas.clipRect(x,y,x+kw,y+kh);
+            for(int row=0;row<4;row++){
+                float t=y+kh*(top+row*pitch);
+                for(int col=0;col<10;col++){
+                    float l=x+kw*(col/10f+gap/2),r=x+kw*((col+1)/10f-gap/2);
+                    drawKey(canvas,l,t,r,t+kh*height,stroke,radius,phase+col*36f+row*8f);
+                }
+            }
+            // Bottom row: 123, language, symbols, punctuation, space, er,
+            // backspace, enter. Draw no labels or fills.
+            float[] edges={0f,.1f,.2f,.3f,.4f,inner?.65f:.64f,.75f,.88f,1f};
+            float t=y+kh*(top+4*pitch);
+            for(int col=0;col<8;col++)
+                drawKey(canvas,x+kw*(edges[col]+gap/2),t,
+                    x+kw*(edges[col+1]-gap/2),t+kh*height,stroke,radius,
+                    phase+edges[col]*360f+32f);
+            canvas.restoreToCount(save);
+        }
         FrameView(Context c,SharedPreferences prefs){this(c,prefs,false);}
         FrameView(Context c,SharedPreferences prefs,boolean local){super(c);this.prefs=prefs;localCoordinates=local;p.setStyle(Paint.Style.STROKE);}
         private Rect clip;
@@ -552,7 +604,8 @@ public class BorderService extends AccessibilityService {
             }
             c.drawRoundRect(draw,Math.max(w,8),Math.max(w,8),p);
             c.restoreToCount(saved);
-            if(speed>0)postInvalidateOnAnimation();else postInvalidateDelayed(300);
+            drawKeyPreview(c,prefs.getInt("key_speed",4));
+            if(speed>0 || (MainActivity.keyPreviewReady && prefs.getInt("key_speed",4)>0))postInvalidateOnAnimation();else postInvalidateDelayed(300);
         }
     }
 }
