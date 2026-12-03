@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
     private TextView recoveryHistory;
     private TextView shadeHistory;
     private TextView diagnostics;
+    private TextView attachmentHistory;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -45,6 +46,7 @@ public class MainActivity extends Activity {
             if(recoveryHistory!=null)recoveryHistory.setText(BorderService.recoveryStatus);
             if(shadeHistory!=null)shadeHistory.setText(BorderService.shadeStatus);
             if(diagnostics!=null)diagnostics.setText(BorderService.shadeDiagnostics);
+            if(attachmentHistory!=null)attachmentHistory.setText(BorderService.attachStatus);
             if (testVisible) handler.postDelayed(this, 350);
         }
     };
@@ -69,7 +71,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST08｜通知欄診斷保留與內外對照。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST09｜IME 視窗附加圖層實驗。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -91,7 +93,15 @@ public class MainActivity extends Activity {
         shade.setOnCheckedChangeListener((b,on)->{
             prefs.edit().putBoolean("shade_partial",on).apply();BorderService.refreshNow();
         });root.addView(shade);
-        root.addView(text("僅顯示未被通知欄遮住、且系統確認仍可見的鍵盤外框。完全遮住或無法確認時隱藏。關閉本開關即沿用 TEST05。",13));
+        root.addView(text("僅顯示未被通知欄遮住、且系統確認仍可見的鍵盤外框。完全遮住或無法確認時隱藏。關閉通知欄與附加實驗開關即沿用 TEST05 外框行為。",13));
+        Switch attachment=new Switch(this);
+        attachment.setText("Android 14+ 鍵盤視窗附加圖層（實驗）");
+        attachment.setChecked(prefs.getBoolean("attach_ime",false));
+        attachment.setOnCheckedChangeListener((b,on)->{
+            prefs.edit().putBoolean("attach_ime",on).apply();BorderService.refreshNow();
+        });root.addView(attachment);
+        root.addView(text("只有系統提供有效 IME 視窗 ID 時嘗試附加；百度缺少 ID 時沿用原高度備援。無法確認前景或遮蔽區域時仍隱藏。關閉即可回到 TEST08。",13));
+        attachmentHistory=text(BorderService.attachStatus,13);root.addView(attachmentHistory);
         status = text(BorderService.status, 14); root.addView(status);
         crossHistory=text("最近跨 APP 狀態："+BorderService.lastCrossStatus,13);root.addView(crossHistory);
         recoveryHistory=text(BorderService.recoveryStatus,13);root.addView(recoveryHistory);

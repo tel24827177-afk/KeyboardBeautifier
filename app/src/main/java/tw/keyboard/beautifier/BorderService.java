@@ -19,6 +19,64 @@ public class BorderService extends AccessibilityService {
     private SharedPreferences prefs;
     private FrameView frame;
     private View insetProbe;
+    private SurfaceControlViewHost attachedHost;
+    private SurfaceControlViewHost.SurfacePackage attachedPackage;
+    private SurfaceControl attachedSurface;
+    private FrameView attachedFrame;
+    private int attachedId=-1, attachedDisplay=-1;
+    private final Rect attachedBounds=new Rect();
+    private long attachmentRetryAfter=0;
+    private long shadeProbeUntil=0;
+    static volatile String attachStatus="視窗附加：尚未測試";
+    private boolean attachEnabled(){return prefs!=null && prefs.getBoolean("attach_ime",false);}
+    private void releaseAttached(){
+        if(attachedFrame!=null){attachedFrame.setBounds(new Rect());attachedFrame=null;}
+        if(attachedSurface!=null){
+            try(SurfaceControl.Transaction tx=new SurfaceControl.Transaction()){
+                tx.reparent(attachedSurface,null).apply();
+            }catch(RuntimeException ignored){}
+        }
+        if(attachedPackage!=null){try{attachedPackage.release();}catch(RuntimeException ignored){}}
+        if(attachedHost!=null){try{attachedHost.release();}catch(RuntimeException ignored){}}
+        attachedHost=null;attachedPackage=null;attachedSurface=null;
+        attachedId=attachedDisplay=-1;attachedBounds.setEmpty();
+    }
+    @android.annotation.TargetApi(34)
+    private boolean drawAttached(int id,int displayId,Rect ime){
+        if(Build.VERSION.SDK_INT<34 || !attachEnabled() || id<0 || ime.isEmpty())return false;
+        if(attachedHost!=null && attachedId==id && attachedDisplay==displayId && attachedBounds.equals(ime)){
+            attachedFrame.invalidate();return true;
+        }
+        releaseAttached();
+        if(SystemClock.uptimeMillis()<attachmentRetryAfter)return false;
+        try{
+            android.hardware.display.DisplayManager dm=(android.hardware.display.DisplayManager)getSystemService(DISPLAY_SERVICE);
+            Display display=dm==null?null:dm.getDisplay(displayId);
+            if(display==null)throw new IllegalStateException("Display unavailable");
+            // A non-interactive surface, parented only to an OS-reported IME window.
+            Context dc=createDisplayContext(display);
+            attachedHost=new SurfaceControlViewHost(dc,display,(IBinder)null);
+            attachedFrame=new FrameView(dc,prefs,true);
+            attachedFrame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            attachedFrame.setBounds(new Rect(0,0,ime.width(),ime.height()));
+            WindowManager.LayoutParams lp=new WindowManager.LayoutParams(ime.width(),ime.height(),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT);
+            attachedHost.setView(attachedFrame,lp);
+            attachedPackage=attachedHost.getSurfacePackage();
+            if(attachedPackage==null)throw new IllegalStateException("Surface package unavailable");
+            attachedSurface=attachedPackage.getSurfaceControl();
+            if(attachedSurface==null || !attachedSurface.isValid())throw new IllegalStateException("Surface unavailable");
+            attachAccessibilityOverlayToWindow(id,attachedSurface);
+            attachedId=id;attachedDisplay=displayId;attachedBounds.set(ime);
+            return true;
+        }catch(RuntimeException|LinkageError ex){
+            releaseAttached();attachmentRetryAfter=SystemClock.uptimeMillis()+3000;
+            attachStatus="視窗附加：系統拒絕或不相容，使用原外框";
+            return false;
+        }
+    }
     // Only window identity and package metadata; never read nodes or typed text.
     private int allowedWindow = -1;
     private final android.util.SparseBooleanArray systemUiWindows=new android.util.SparseBooleanArray();
@@ -72,7 +130,7 @@ public class BorderService extends AccessibilityService {
     private void reportRecovery(){
         recoveryStatus="系統視窗暫停 "+systemPauses+" 次｜恢復 "+recoveries+" 次";
     }
-    private void clearRecovery(){systemPaused=false;recoveryUntil=0;}
+    private void clearRecovery(){systemPaused=false;recoveryUntil=0;shadeProbeUntil=0;}
     private boolean recovering(){return SystemClock.uptimeMillis()<recoveryUntil;}
     private void wakeRecovery(){recoveryUntil=SystemClock.uptimeMillis()+2200L;}
     private final android.util.SparseBooleanArray allowedWindows = new android.util.SparseBooleanArray();
@@ -83,6 +141,7 @@ public class BorderService extends AccessibilityService {
         return w!=null && allowedWindows.get(w.getId(),false);
     }
     private void suspendDrawing(){
+        releaseAttached();
         if(frame!=null){last.setEmpty();frame.setBounds(last);}
     }
     private boolean crossEnabled(){return prefs!=null && prefs.getBoolean("global",false);}
@@ -171,7 +230,8 @@ public class BorderService extends AccessibilityService {
         else handler.postDelayed(refreshTask,45);
     }
     private final Runnable refreshTask=()->update();
-    private void removeFrame(){
+    private void removeFrame(){releaseAttached();removeLegacyFrame();}
+    private void removeLegacyFrame(){
         if(frame!=null){try{wm.removeViewImmediate(frame);}catch(RuntimeException ignored){} frame=null;} last.setEmpty();
     }
     private void update(){
@@ -185,6 +245,7 @@ public class BorderService extends AccessibilityService {
         if(Build.VERSION.SDK_INT>=30) screen=wm.getCurrentWindowMetrics().getBounds();
         else {android.util.DisplayMetrics dm=new android.util.DisplayMetrics();wm.getDefaultDisplay().getRealMetrics(dm);screen=new Rect(0,0,dm.widthPixels,dm.heightPixels);}
         Rect ime=new Rect();
+        int imeId=-1,imeDisplay=-1;
         String detection="視窗清單";
         AccessibilityWindowInfo focused=null,active=null;
         boolean blocked=false, systemWindow=false, previousPresent=false;
@@ -222,6 +283,7 @@ public class BorderService extends AccessibilityService {
                     }
                     if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD && ime.isEmpty()){
                         w.getBoundsInScreen(ime);
+                        if(!ime.isEmpty()){imeId=w.getId();imeDisplay=w.getDisplayId();}
                         if(shadeEnabled())imeRegion=regionInfo(w);
                     }
                     if(!own && type==AccessibilityWindowInfo.TYPE_APPLICATION){
@@ -263,8 +325,18 @@ public class BorderService extends AccessibilityService {
         if(!own){
             // TEST06 is opt-in. No rendering inside the notification panel itself.
             if(systemWindow){
-                if(!systemPaused){systemPaused=true;systemPauses++;reportRecovery();}
-                if(!previousPresent){allowedWindow=-1;removeProbe();}
+                if(!systemPaused){
+                    systemPaused=true;systemPauses++;reportRecovery();
+                    // A short passive-only observation window; no drawing is authorized by it.
+                    shadeProbeUntil=SystemClock.uptimeMillis()+5000L;
+                }
+                if(!previousPresent){
+                    allowedWindow=-1;
+                    boolean observe=attachEnabled() && shadeEnabled() && !splitOrUnknown &&
+                        focusedSystemCount>0 && knownSystemCount==focusedSystemCount &&
+                        insetProbe!=null && SystemClock.uptimeMillis()<shadeProbeUntil;
+                    if(!observe)removeProbe();
+                }
                 if(shadeEnabled() && crossEnabled() && previousPresent && shadeCandidate &&
                         !splitOrUnknown && !shadeBounds.isEmpty() && Build.VERSION.SDK_INT>=30){
                     // Current geometry only; never draw from cached keyboard height.
@@ -295,6 +367,7 @@ public class BorderService extends AccessibilityService {
                             "\n備援（判斷前）"+probeBefore+"；（判斷後）"+probeDiagnostic());
                     }
                     removeFrame();
+                    if(attachEnabled())attachStatus="視窗附加：系統面板遮蔽或缺少可驗證視窗，暫停｜"+probeDiagnostic();
                     shadeReport("未確認可見鍵盤區域，安全隱藏");
                     crossStatus("系統視窗開啟｜外框暫停，收起後重新偵測");
                     return;
@@ -337,6 +410,24 @@ public class BorderService extends AccessibilityService {
             return;
         }
         if(!ime.intersect(screen)||ime.height()<40||ime.height()>screen.height()*0.90f){removeFrame();status="鍵盤範圍異常，已停止外框";return;}
+        // Only a currently confirmed normal IME window can receive an attached surface.
+        // In partial shade mode keep the existing guarded clip renderer instead.
+        if(!own && !partial && attachEnabled() && Build.VERSION.SDK_INT>=34 && imeId>=0
+                && drawAttached(imeId,imeDisplay,ime)){
+            removeLegacyFrame();
+            attachStatus="視窗附加：已提交 IME 圖層（實際顯示待確認）";
+            String s="已偵測鍵盤："+ime.width()+" × "+ime.height()+" px｜視窗附加";
+            if(recovering()){recoveries++;recoveryUntil=0;reportRecovery();
+                if(shadeEnabled())recordShade("收起系統視窗：已恢復鍵盤附加外框 "+dims(ime));}
+            crossStatus(s);return;
+        }
+        releaseAttached();
+        if(!own){
+            if(!attachEnabled())attachStatus="視窗附加：關閉，使用原方式";
+            else if(Build.VERSION.SDK_INT<34)attachStatus="視窗附加：需要 Android 14，使用原方式";
+            else if(imeId<0)attachStatus="視窗附加：沒有 IME 視窗 ID，使用原高度備援";
+            else if(partial)attachStatus="視窗附加：部分面板模式使用原裁切方式";
+        }
         if(frame==null){
             frame=new FrameView(this,prefs); frame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             WindowManager.LayoutParams lp=new WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT);
@@ -370,7 +461,9 @@ public class BorderService extends AccessibilityService {
     private static class FrameView extends View {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG); private final Rect bounds=new Rect(); private final RectF draw=new RectF(); private final int[] loc=new int[2]; private final Matrix rotate=new Matrix(); private final SharedPreferences prefs;
         private final int[] colors={0xffff3232,0xffffc900,0xff4cff47,0xff00e5ff,0xff5966ff,0xffff38d8,0xffff3232};
-        FrameView(Context c,SharedPreferences prefs){super(c);this.prefs=prefs; p.setStyle(Paint.Style.STROKE);}
+        private final boolean localCoordinates;
+        FrameView(Context c,SharedPreferences prefs){this(c,prefs,false);}
+        FrameView(Context c,SharedPreferences prefs,boolean local){super(c);this.prefs=prefs;localCoordinates=local;p.setStyle(Paint.Style.STROKE);}
         private Rect clip;
         private final java.util.ArrayList<Rect> excluded=new java.util.ArrayList<>();
         boolean isClipped(){return clip!=null;}
@@ -380,7 +473,7 @@ public class BorderService extends AccessibilityService {
             bounds.set(b);clip=visible==null?null:new Rect(visible);
             excluded.clear();for(Rect r:cuts)excluded.add(new Rect(r));invalidate();
         }
-        @Override protected void onDraw(Canvas c){super.onDraw(c);if(bounds.isEmpty())return; getLocationOnScreen(loc);float w=prefs.getInt("width",3)*getResources().getDisplayMetrics().density;
+        @Override protected void onDraw(Canvas c){super.onDraw(c);if(bounds.isEmpty())return; if(localCoordinates){loc[0]=loc[1]=0;}else getLocationOnScreen(loc);float w=prefs.getInt("width",3)*getResources().getDisplayMetrics().density;
             draw.set(bounds.left-loc[0]+w/2+1,bounds.top-loc[1]+w/2+1,bounds.right-loc[0]-w/2-1,bounds.bottom-loc[1]-w/2-1);
             if(draw.isEmpty())return;float x=draw.centerX(),y=draw.centerY();int speed=prefs.getInt("speed",4);float angle=speed==0?0:(SystemClock.uptimeMillis()%600000L)*speed*0.025f%360;
             SweepGradient g=new SweepGradient(x,y,colors,null);rotate.setRotate(angle,x,y);g.setLocalMatrix(rotate);p.setShader(g);p.setStrokeWidth(w);
