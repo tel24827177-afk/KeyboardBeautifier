@@ -61,17 +61,29 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST02｜百度偵測備援測試；只在本頁顯示外框。請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST03｜跨 APP 外框測試。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
+        Switch global = new Switch(this);
+        global.setText("跨 APP 美化（ChatGPT／LINE／Google 訊息）");
+        global.setChecked(prefs.getBoolean("global", false));
+        global.setOnCheckedChangeListener((b,on)->{
+            if(!on){prefs.edit().putBoolean("global",false).apply(); BorderService.refreshNow();return;}
+            new android.app.AlertDialog.Builder(this)
+                .setTitle("啟用跨 APP 外框測試？")
+                .setMessage("只在指定的三款 APP 中測試外框。僅辨識前景 APP 套件、視窗編號與鍵盤位置，不讀取文字、不截圖、不接收觸控、不連網。避免在登入、付款或驗證畫面使用，測試完可關閉開關。")
+                .setPositiveButton("啟用",(d,w)->{prefs.edit().putBoolean("global",true).apply();BorderService.refreshNow();})
+                .setNegativeButton("取消",(d,w)->global.setChecked(false))
+                .setOnCancelListener(d->global.setChecked(false)).show();
+        });root.addView(global);
         status = text(BorderService.status, 14); root.addView(status);
         Button pick = new Button(this); pick.setText("切換輸入法（百度／三星／Gboard）"); pick.setOnClickListener(v -> ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker()); root.addView(pick);
         slider(root,"外框寬度（dp）","width",1,12,3);
         slider(root,"流動速度","speed",0,10,4);
         EditText field = new EditText(this); field.setHint("點此測試：你好 ABC 123"); field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); field.setMinLines(2); field.setSaveEnabled(false); field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO); root.addView(field);
         Button hide = new Button(this); hide.setText("收起鍵盤"); hide.setOnClickListener(v -> {((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(),0); field.clearFocus();}); root.addView(hide);
-        root.addView(text("離開本頁自動停止繪製。無網路、錄音、截圖或檔案存取權限；不記錄輸入內容。", 13));
+        root.addView(text("跨 APP 模式關閉時沿用 TEST02。跨 APP 模式開啟時僅支援上列三款，鎖屏及未確認的 APP 不繪製。無網路、錄音、截圖或檔案存取權限；不記錄輸入內容。", 13));
         root.requestFocus();
     }
     @Override protected void onResume() { super.onResume(); testVisible=true; handler.removeCallbacks(tick); handler.post(tick); BorderService.refreshNow(); }
