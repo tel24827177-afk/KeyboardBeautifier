@@ -33,13 +33,18 @@ public class BorderService extends AccessibilityService {
         if(prefs==null || wm==null)return;
         if(!MainActivity.testVisible || !prefs.getBoolean("enabled",false)) {removeFrame(); status="服務已啟用｜外框關閉或已離開測試頁"; return;}
         Rect ime=new Rect();
+        String detection="視窗清單";
         try {
             List<AccessibilityWindowInfo> windows=getWindows();
             if(windows!=null) for(AccessibilityWindowInfo w:windows){
                 if(w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD){w.getBoundsInScreen(ime); if(!ime.isEmpty())break;}
             }
-        } catch(RuntimeException e){removeFrame();status="無法取得鍵盤視窗";return;}
-        if(ime.isEmpty()){removeFrame();status="等待鍵盤彈出";return;}
+        } catch(RuntimeException e){ime.setEmpty();}
+        if(ime.isEmpty()){
+            ime.set(MainActivity.getInsetIme());
+            detection="系統鍵盤高度備援";
+        }
+        if(ime.isEmpty()){removeFrame();status="等待鍵盤彈出｜視窗及高度皆未偵測";return;}
         Rect screen;
         if(Build.VERSION.SDK_INT>=30) screen=wm.getCurrentWindowMetrics().getBounds();
         else {android.util.DisplayMetrics dm=new android.util.DisplayMetrics();wm.getDefaultDisplay().getRealMetrics(dm);screen=new Rect(0,0,dm.widthPixels,dm.heightPixels);}
@@ -52,7 +57,7 @@ public class BorderService extends AccessibilityService {
             try {wm.addView(frame,lp);} catch(RuntimeException e){frame=null;status="系統拒絕外框視窗";return;}
         }
         if(!last.equals(ime)){last.set(ime);frame.setBounds(ime);}
-        status="已偵測鍵盤："+ime.width()+" × "+ime.height()+" px｜外框已送出";
+        status="已偵測鍵盤："+ime.width()+" × "+ime.height()+" px｜"+detection+"｜外框已送出";
     }
     @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);removeFrame();refreshNow();}
     @Override public void onInterrupt(){removeFrame();}

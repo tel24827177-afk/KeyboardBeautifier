@@ -14,11 +14,28 @@ import android.text.InputType;
 
 public class MainActivity extends Activity {
     static volatile boolean testVisible = false;
+    // Only geometry from this Activity's own window; never inspect typed text.
+    private static final android.graphics.Rect insetIme = new android.graphics.Rect();
+    static android.graphics.Rect getInsetIme() { return new android.graphics.Rect(insetIme); }
+    private void updateInsetIme() {
+        insetIme.setEmpty();
+        if (!testVisible || android.os.Build.VERSION.SDK_INT < 30
+                || isInMultiWindowMode() || !(getCurrentFocus() instanceof EditText)) return;
+        android.view.WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+        if (insets == null || !insets.isVisible(android.view.WindowInsets.Type.ime())) return;
+        int bottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+        android.graphics.Rect b = getWindowManager().getCurrentWindowMetrics().getBounds();
+        // A docked keyboard occupies the bottom of this fullscreen window.
+        int nav = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
+        if (bottom > nav + dp(32) && bottom < b.height() * 0.90f)
+            insetIme.set(b.left, b.bottom - bottom, b.right, b.bottom);
+    }
     private SharedPreferences prefs;
     private TextView status;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override public void run() {
+            updateInsetIme();
             if (status != null) status.setText(BorderService.status);
             if (testVisible) handler.postDelayed(this, 350);
         }
@@ -44,7 +61,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST01｜只在這個測試頁顯示外框。請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST02｜百度偵測備援測試；只在本頁顯示外框。請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -58,5 +75,5 @@ public class MainActivity extends Activity {
         root.requestFocus();
     }
     @Override protected void onResume() { super.onResume(); testVisible=true; handler.removeCallbacks(tick); handler.post(tick); BorderService.refreshNow(); }
-    @Override protected void onPause() { testVisible=false; handler.removeCallbacks(tick); BorderService.refreshNow(); super.onPause(); }
+    @Override protected void onPause() { testVisible=false; insetIme.setEmpty(); handler.removeCallbacks(tick); BorderService.refreshNow(); super.onPause(); }
 }
