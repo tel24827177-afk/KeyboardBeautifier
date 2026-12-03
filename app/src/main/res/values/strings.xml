@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">鍵盤美化助手 TEST06</string>
+    <string name="app_name">鍵盤美化助手 TEST07</string>
     <string name="service_name">鍵盤美化助手－外框測試</string>
     <string name="service_desc">預設測試頁限定；經使用者開啟跨 APP 模式後，只使用指定 APP 的套件名稱、視窗編號及輸入法視窗類型與位置大小繪製外框，不讀取文字、不截圖、不攔截觸控、不連網。系統的視窗內容存取能力僅用於取得視窗清單。</string>
 </resources>

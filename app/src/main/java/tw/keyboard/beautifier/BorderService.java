@@ -23,6 +23,27 @@ public class BorderService extends AccessibilityService {
     private int allowedWindow = -1;
     private final android.util.SparseBooleanArray systemUiWindows=new android.util.SparseBooleanArray();
     static volatile String shadeStatus="通知欄同時顯示：尚未測試";
+    // Only numeric geometry and boolean decisions, in memory. No package names,
+    // notification contents, titles, text, screenshots or node inspection.
+    private static final java.util.ArrayDeque<String> shadeHistory=new java.util.ArrayDeque<>();
+    static volatile String shadeDiagnostics="尚無診斷紀錄";
+    static void clearShadeDiagnostics(){
+        shadeHistory.clear();shadeDiagnostics="尚無診斷紀錄";
+    }
+    private static void recordShade(String s){
+        if(s.equals(shadeHistory.peekLast()))return;
+        while(shadeHistory.size()>=6)shadeHistory.removeFirst();
+        shadeHistory.addLast(s);
+        shadeDiagnostics=android.text.TextUtils.join("\n\n",shadeHistory);
+    }
+    private String probeDiagnostic(){
+        if(Build.VERSION.SDK_INT<30 || insetProbe==null || !insetProbe.isAttachedToWindow())return "備援未就緒";
+        WindowInsets insets=insetProbe.getRootWindowInsets();
+        if(insets==null)return "備援無資料";
+        return "IME可見="+insets.isVisible(WindowInsets.Type.ime())+
+            " 高度="+insets.getInsets(WindowInsets.Type.ime()).bottom;
+    }
+    private static String dims(Rect r){return r.isEmpty()?"無":r.width()+"×"+r.height()+"，頂="+r.top+"，底="+r.bottom;}
     private boolean shadeEnabled(){return prefs!=null && prefs.getBoolean("shade_partial",false);}
     private void shadeReport(String s){shadeStatus="通知欄同時顯示："+s;}
     private boolean systemPaused=false;
@@ -150,6 +171,8 @@ public class BorderService extends AccessibilityService {
         boolean blocked=false, systemWindow=false, previousPresent=false;
         boolean shadeCandidate=true, splitOrUnknown=false;
         Rect shadeBounds=new Rect();
+        Rect focusedSystemBounds=new Rect();
+        int focusedSystemCount=0, knownSystemCount=0;
         java.util.ArrayList<Rect> systemCuts=new java.util.ArrayList<>();
         boolean partial=false;
         Rect visibleClip=null;
@@ -183,6 +206,9 @@ public class BorderService extends AccessibilityService {
                     } else if(!own && type==AccessibilityWindowInfo.TYPE_SYSTEM && (w.isFocused() || w.isActive())){
                         blocked=true;systemWindow=true;
                         Rect b=new Rect();w.getBoundsInScreen(b);
+                        focusedSystemCount++;
+                        if(systemUiWindows.get(w.getId(),false))knownSystemCount++;
+                        if(!b.isEmpty()){if(focusedSystemBounds.isEmpty())focusedSystemBounds.set(b);else focusedSystemBounds.union(b);}
                         // Only a positively identified, top-anchored SystemUI panel.
                         // A full-screen panel, unknown system dialog or empty bounds fails closed.
                         if(!systemUiWindows.get(w.getId(),false) || b.isEmpty() ||
@@ -226,6 +252,16 @@ public class BorderService extends AccessibilityService {
                     }
                 }
                 if(!partial){
+                    if(shadeEnabled()){
+                        String reason=!previousPresent?"原APP視窗未確認":
+                            (!shadeCandidate || shadeBounds.isEmpty())?"面板未確認或範圍不符":
+                            splitOrUnknown?"其他前景或分割視窗":
+                            ime.isEmpty()?"無即時鍵盤範圍":"無未遮蔽區域";
+                        recordShade("暫停："+reason+"\n螢幕 "+dims(screen)+
+                            "\n系統面板 "+dims(focusedSystemBounds)+"；已辨識 "+knownSystemCount+"/"+focusedSystemCount+
+                            "\n原APP="+previousPresent+"；其他視窗="+splitOrUnknown+
+                            "\n鍵盤 "+dims(ime)+"；"+probeDiagnostic());
+                    }
                     removeFrame();
                     shadeReport("未確認可見鍵盤區域，安全隱藏");
                     crossStatus("系統視窗開啟｜外框暫停，收起後重新偵測");
@@ -236,6 +272,7 @@ public class BorderService extends AccessibilityService {
             AccessibilityWindowInfo target=focused!=null?focused:active;
             // Input focus is more reliable than touch-active state while using a keyboard.
             if(target==null || !isAllowedWindow(target) || (active!=null && !isAllowedWindow(active)) || blocked){
+                if(shadeEnabled())recordShade("前景暫停：未確認允許視窗或系統限制；鍵盤 "+dims(ime)+"；"+probeDiagnostic());
                 allowedWindow=-1;removeFrame();removeProbe();crossStatus("跨 APP｜前景未確認或系統視窗，暫停");return;
             }
             Rect appBounds=new Rect();target.getBoundsInScreen(appBounds);
@@ -276,12 +313,16 @@ public class BorderService extends AccessibilityService {
             frame.setGeometry(ime,visibleClip,systemCuts);
             last.set(ime);
             shadeReport("已送出未被通知欄遮住的外框");
+            recordShade("已送出裁切外框（不代表實際可見）\n螢幕 "+dims(screen)+
+                "\n系統面板 "+dims(focusedSystemBounds)+"\n鍵盤 "+dims(ime)+
+                "\n裁切 "+dims(visibleClip)+"；"+probeDiagnostic());
         }else if(!last.equals(ime) || frame.isClipped()){
             last.set(ime);frame.setBounds(ime);
         }
         String s="已偵測鍵盤："+ime.width()+" × "+ime.height()+" px｜"+detection+"｜外框已送出";
         if(own)status=s;else {
-            if(!partial && recovering()){recoveries++;recoveryUntil=0;reportRecovery();}
+            if(!partial && recovering()){recoveries++;recoveryUntil=0;reportRecovery();
+                if(shadeEnabled())recordShade("收起系統視窗：已恢復鍵盤外框 "+dims(ime));}
             crossStatus(s);
         }
     }

@@ -35,6 +35,7 @@ public class MainActivity extends Activity {
     private TextView crossHistory;
     private TextView recoveryHistory;
     private TextView shadeHistory;
+    private TextView diagnostics;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -43,6 +44,7 @@ public class MainActivity extends Activity {
             if(crossHistory!=null)crossHistory.setText("最近跨 APP 狀態："+BorderService.lastCrossStatus);
             if(recoveryHistory!=null)recoveryHistory.setText(BorderService.recoveryStatus);
             if(shadeHistory!=null)shadeHistory.setText(BorderService.shadeStatus);
+            if(diagnostics!=null)diagnostics.setText(BorderService.shadeDiagnostics);
             if (testVisible) handler.postDelayed(this, 350);
         }
     };
@@ -67,7 +69,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST06｜通知欄與鍵盤外框同時顯示測試。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST07｜通知欄顯示原因診斷。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -100,6 +102,10 @@ public class MainActivity extends Activity {
         EditText field = new EditText(this); field.setHint("點此測試：你好 ABC 123"); field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); field.setMinLines(2); field.setSaveEnabled(false); field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO); root.addView(field);
         Button hide = new Button(this); hide.setText("收起鍵盤"); hide.setOnClickListener(v -> {((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(),0); field.clearFocus();}); root.addView(hide);
         root.addView(text("跨 APP 模式關閉時沿用 TEST02。跨 APP 模式開啟時僅支援上列三款，鎖屏及未確認的 APP 不繪製。無網路、錄音、截圖或檔案存取權限；不記錄輸入內容。", 13));
+        root.addView(text("通知欄診斷（最近六筆不同狀態；僅記憶體）",16));
+        Button clearDiag=new Button(this);clearDiag.setText("清除診斷紀錄");
+        clearDiag.setOnClickListener(v->{BorderService.clearShadeDiagnostics();if(diagnostics!=null)diagnostics.setText(BorderService.shadeDiagnostics);});root.addView(clearDiag);
+        diagnostics=text(BorderService.shadeDiagnostics,13);root.addView(diagnostics);
         root.requestFocus();
     }
     @Override protected void onResume() { super.onResume(); testVisible=true; handler.removeCallbacks(tick); handler.post(tick); BorderService.refreshNow(); }
