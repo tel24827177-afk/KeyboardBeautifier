@@ -160,6 +160,33 @@ public class MainActivity extends Activity {
         });
         root.addView(group);
     }
+    // Explicit visual template selection only. Never switches the real IME.
+    private void addQuickLayout(LinearLayout root){
+        root.addView(text("TEST19｜內外螢幕共用快速布局",18));
+        root.addView(text("先選擇與實際百度鍵盤相同的布局；摺疊及展開自動採用各自的校準值。切換符號、手寫、語音或其他布局前請點暫停格子。這不是自動語言辨識。",13));
+        TextView selected=text("",14);
+        String[] names={"原有設定","暫停格子","中文注音","英文 QWERTY","數字"};
+        Runnable show=()->{
+            int mode=prefs.getInt("quick_layout19",0);
+            selected.setText("目前快速布局："+names[Math.max(0,Math.min(4,mode))]);
+        };
+        root.addView(selected);
+        for(int i=0;i<names.length;i++){
+            final int mode=i;
+            Button button=new Button(this);
+            button.setText(names[i]);
+            button.setFocusable(false);
+            button.setOnClickListener(v->{
+                stopLiveTest();
+                stopNumericPreview();
+                prefs.edit().putInt("quick_layout19",mode).apply();
+                show.run();updateInsetIme();updateKeyPreview();BorderService.refreshNow();
+            });
+            root.addView(button);
+        }
+        show.run();
+        root.addView(text("快速布局會記住選擇，適用本頁及原本允許的三款 APP（須啟用跨 APP 個別按鍵）。數字只在尺寸符合且允許數字預覽時繪製；尺寸不符一律只顯示整體外框。請勿在登入、付款、驗證等畫面使用。",13));
+    }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("visual", MODE_PRIVATE);
@@ -167,7 +194,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST18｜指定鍵盤視窗即時辨識實驗。預設關閉；請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST19｜手動快速布局與內外螢幕校準。請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -213,6 +240,7 @@ public class MainActivity extends Activity {
         Button pick = new Button(this); pick.setText("切換輸入法（百度／三星／Gboard）"); pick.setOnClickListener(v -> ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker()); root.addView(pick);
         slider(root,"外框寬度（dp）","width",1,12,3);
         slider(root,"流動速度","speed",0,10,4);
+        addQuickLayout(root);
         root.addView(text("TEST15｜中英文及數字個別按鍵美化",18));
         keyPreviewSwitch=new Switch(this);
         keyPreviewSwitch.setText("百度中英文個別按鍵七彩邊框（記住設定）");
@@ -228,7 +256,7 @@ public class MainActivity extends Activity {
         crossKeys.setOnCheckedChangeListener((b,on)->{
             if(!on){prefs.edit().putBoolean("keys_cross",false).apply();BorderService.refreshNow();return;}
             new android.app.AlertDialog.Builder(this).setTitle("啟用中英文跨 APP 測試？")
-                .setMessage("僅 ChatGPT、LINE、Google 訊息，須同時開啟跨 APP 美化及個別按鍵開關。內螢幕可按高度估算，外螢幕可手動或在兩個不同子類型校準後試用自動。數字與符號共用高度，跨 APP 暫不套用數字框。不能自動辨識手寫、語音或其他同高度布局；切換前請暫停個別按鍵。僅繪透明邊線，不讀取文字、不攔截觸控。避免登入、付款、密碼及驗證畫面。")
+                .setMessage("僅 ChatGPT、LINE、Google 訊息，須同時開啟跨 APP 美化及個別按鍵開關。內螢幕可按高度估算，外螢幕可手動或在兩個不同子類型校準後試用自動。數字與符號共用高度，只有 TEST19 明確手動選擇數字才可跨 APP 套用數字框。不能自動辨識手寫、語音或其他同高度布局；切換前請暫停個別按鍵。僅繪透明邊線，不讀取文字、不攔截觸控。避免登入、付款、密碼及驗證畫面。")
                 .setPositiveButton("啟用",(d,w)->{prefs.edit().putBoolean("keys_cross",true).apply();BorderService.refreshNow();})
                 .setNegativeButton("取消",(d,w)->crossKeys.setChecked(false))
                 .setOnCancelListener(d->crossKeys.setChecked(false)).show();
@@ -237,7 +265,7 @@ public class MainActivity extends Activity {
         layoutSelector(root,"內螢幕按鍵布局","key_mode_inner",new String[]{"依高度自動（實驗）","固定中文注音","固定英文 QWERTY","暫停個別按鍵"});
         layoutSelector(root,"外螢幕按鍵布局","key_mode_outer",new String[]{"暫停個別按鍵","中文注音 48 格","英文 QWERTY 35 格","依已校準子類型自動（實驗）"});
         Switch numeric=new Switch(this);
-        numeric.setText("允許本頁數字鍵盤手動預覽");
+        numeric.setText("允許數字鍵盤手動預覽（含 TEST19 快速布局）");
         numeric.setChecked(prefs.getBoolean("keys_numeric",true));
         numeric.setOnCheckedChangeListener((b,on)->{
             prefs.edit().putBoolean("keys_numeric",on).apply();if(!on)stopNumericPreview();BorderService.refreshNow();

@@ -178,6 +178,23 @@ public class BorderService extends AccessibilityService {
         float height=ime.height()/(float)screen.height();
         float bottomGap=(screen.bottom-ime.bottom)/(float)screen.height();
         boolean inner=aspect>.72f && aspect<.99f,outer=aspect>.37f && aspect<.49f;
+        // TEST19: explicit template selection shared across fold profiles.
+        // The foreground and visibility checks still gate every drawing.
+        int quick=prefs.getInt("quick_layout19",0);
+        if(quick==1)return 0;
+        if(quick==4){
+            if(!prefs.getBoolean("keys_numeric",true) || bottomGap<=.035f || bottomGap>=.07f)return 0;
+            if(inner && Math.abs(height-.312f)<.013f)return 5;
+            if(outer && Math.abs(height-.379f)<.014f)return 6;
+            return 0;
+        }
+        if(quick==2 || quick==3){
+            if(Math.abs(bottomGap)>.008f)return 0;
+            if(inner && quick==2 && Math.abs(height-.3882f)<.011f)return 1;
+            if(inner && quick==3 && Math.abs(height-.362f)<.011f)return 3;
+            if(outer && Math.abs(height-.433f)<.018f)return quick==2?2:4;
+            return 0;
+        }
         // TEST15: numeric and symbols share this geometry. Only a deliberate,
         // foreground test-page preview may use the numeric template.
         if(MainActivity.testVisible && MainActivity.keyPreviewReady && MainActivity.numericPreview
