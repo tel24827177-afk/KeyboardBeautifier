@@ -36,6 +36,28 @@ final class GeometryProbe {
             original.recycle();
         }
     }
+    // Called only with an explicitly selected, scoped test keyboard image.
+    static int layoutType(String report){
+        if(report.startsWith("離線辨識：疑似標準中文注音"))return 1;
+        if(report.startsWith("離線辨識：疑似標準英文 QWERTY"))return 2;
+        return 0;
+    }
+    static String analyzeWindow(Bitmap bitmap,boolean inner){
+        int w=bitmap.getWidth(),h=bitmap.getHeight();
+        int top=Math.round(h*(inner?.205f:.17f));
+        int bottom=Math.round(h*(inner?.85f:.855f));
+        if(w<100 || bottom-top<80)return "鍵盤視窗尺寸不符";
+        Bitmap cut=null,scaled=null;
+        try{
+            cut=Bitmap.createBitmap(bitmap,0,top,w,bottom-top);
+            int sw=Math.min(w,640);
+            scaled=Bitmap.createScaledBitmap(cut,sw,Math.max(1,Math.round(cut.getHeight()*(sw/(float)w))),true);
+            return count(scaled);
+        }finally{
+            if(scaled!=null && scaled!=cut && scaled!=bitmap)scaled.recycle();
+            if(cut!=null && cut!=bitmap)cut.recycle();
+        }
+    }
     private static String count(Bitmap b){
         int w=b.getWidth(),h=b.getHeight(),size=w*h;
         int[] pixels=new int[size];b.getPixels(pixels,0,w,0,0,w,h);

@@ -36,6 +36,104 @@ public class BorderService extends AccessibilityService {
             return sub==null?"":sub.getLanguageTag()+"|"+sub.getLocale()+"|"+sub.getMode()+"|"+sub.hashCode();
         }catch(RuntimeException ex){return "";}
     }
+    static volatile String liveStatus="即時辨識：尚未啟動";
+    private int liveType=0,liveSampleCount=0,livePrevious=0;
+    private long liveNext=0;
+    private boolean livePending=false;
+    private final Rect liveBounds=new Rect();
+    static void beginLiveTest(){
+        BorderService s=instance;
+        liveStatus=s==null?"請先啟用無障礙服務":"等待空白測試鍵盤";
+        if(s!=null){s.liveType=0;s.livePrevious=0;s.liveSampleCount=0;s.liveNext=0;s.liveBounds.setEmpty();s.handler.post(s::update);}
+    }
+    static void endLiveTest(){
+        liveStatus="即時辨識：已停止";
+        BorderService s=instance;
+        if(s!=null){s.liveType=0;s.livePrevious=0;s.liveSampleCount=0;s.liveBounds.setEmpty();s.handler.post(s::update);}
+    }
+    private boolean liveEligible(){
+        return Build.VERSION.SDK_INT>=34 && MainActivity.liveTest && MainActivity.testVisible &&
+            MainActivity.keyPreviewReady && unlocked() && baiduSelected() &&
+            SystemClock.uptimeMillis()<MainActivity.liveDeadline;
+    }
+    private boolean validLiveWindow(int id,int displayId,Rect expected){
+        if(!liveEligible() || id<0)return false;
+        try{
+            List<AccessibilityWindowInfo> windows=getWindows();
+            if(windows==null)return false;
+            int count=0;boolean target=false;
+            for(AccessibilityWindowInfo w:windows){
+                int type=w.getType();
+                if(type==AccessibilityWindowInfo.TYPE_SYSTEM && (w.isActive()||w.isFocused()))return false;
+                if(type==AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER)return false;
+                if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD){
+                    count++;
+                    Rect r=new Rect();w.getBoundsInScreen(r);
+                    if(w.getId()==id && w.getDisplayId()==displayId && r.equals(expected))target=true;
+                }
+            }
+            return count==1 && target;
+        }catch(RuntimeException e){return false;}
+    }
+    private int liveLayout(Rect screen,Rect ime,int id,int displayId){
+        if(!liveEligible() || !validLiveWindow(id,displayId,ime)){
+            liveType=0;livePrevious=0;liveSampleCount=0;liveBounds.setEmpty();
+            liveStatus=id<0?"即時辨識：系統未提供 IME 視窗；僅保留整體外框":"即時辨識：視窗或測試條件未確認";
+            return 0;
+        }
+        float aspect=screen.width()/(float)screen.height();
+        boolean inner=aspect>.72f && aspect<.99f,outer=aspect>.37f && aspect<.49f;
+        float height=ime.height()/(float)screen.height();
+        if((!inner&&!outer) || Math.abs(ime.left-screen.left)>screen.width()*.008f ||
+            Math.abs(ime.right-screen.right)>screen.width()*.008f ||
+            Math.abs(screen.bottom-ime.bottom)>screen.height()*.008f ||
+            !(inner?(Math.abs(height-.3882f)<.011f||Math.abs(height-.362f)<.011f):Math.abs(height-.433f)<.018f)){
+            liveType=0;livePrevious=0;liveSampleCount=0;liveBounds.setEmpty();
+            liveStatus="即時辨識：非標準中英文尺寸，保留整體外框";return 0;
+        }
+        if(!liveBounds.equals(ime)){liveType=0;livePrevious=0;liveSampleCount=0;liveBounds.set(ime);}
+        long now=SystemClock.uptimeMillis();
+        if(!livePending && now>=liveNext){
+            liveNext=now+1100;livePending=true;
+            final int generation=MainActivity.liveGeneration;
+            final Rect expected=new Rect(ime);
+            try{
+                takeScreenshotOfWindow(id,getMainExecutor(),new AccessibilityService.TakeScreenshotCallback(){
+                    @Override public void onSuccess(AccessibilityService.ScreenshotResult result){
+                        livePending=false;
+                        android.hardware.HardwareBuffer buffer=result.getHardwareBuffer();
+                        Bitmap hw=null,software=null;
+                        try{
+                            if(generation!=MainActivity.liveGeneration || !validLiveWindow(id,displayId,expected) || !liveBounds.equals(expected))return;
+                            hw=Bitmap.wrapHardwareBuffer(buffer,result.getColorSpace());
+                            if(hw==null || Math.abs(hw.getWidth()-expected.width())>3 || Math.abs(hw.getHeight()-expected.height())>3){
+                                liveType=0;livePrevious=0;liveSampleCount=0;liveStatus="即時辨識：視窗圖像尺寸不符";return;
+                            }
+                            software=hw.copy(Bitmap.Config.ARGB_8888,false);
+                            if(software==null){liveType=0;livePrevious=0;liveSampleCount=0;liveStatus="即時辨識：圖像無法讀取";return;}
+                            int type=GeometryProbe.layoutType(GeometryProbe.analyzeWindow(software,inner));
+                            if(type==0){liveType=0;livePrevious=0;liveSampleCount=0;liveStatus="即時辨識：未知布局，保留整體外框";}
+                            else{
+                                if(type!=livePrevious){livePrevious=type;liveSampleCount=1;liveType=0;}
+                                else if(liveSampleCount<2)liveSampleCount++;
+                                if(liveSampleCount>=2)liveType=type;
+                                liveStatus="即時辨識："+(type==1?"中文注音":"英文 QWERTY")+"｜"+(liveType==0?"等待第二次確認":"已確認，測試頁套用格子");
+                            }
+                        }catch(RuntimeException e){liveType=0;livePrevious=0;liveSampleCount=0;liveStatus="即時辨識：圖像處理失敗";}
+                        finally{if(software!=null)software.recycle();if(hw!=null)hw.recycle();buffer.close();handler.post(BorderService.this::update);}
+                    }
+                    @Override public void onFailure(int errorCode){
+                        livePending=false;
+                        if(generation!=MainActivity.liveGeneration)return;
+                        liveType=0;livePrevious=0;liveSampleCount=0;
+                        liveStatus="即時辨識：指定視窗擷取失敗，代碼 "+errorCode;
+                        handler.post(BorderService.this::update);
+                    }
+                });
+            }catch(RuntimeException e){livePending=false;liveType=0;livePrevious=0;liveSampleCount=0;liveStatus="即時辨識：指定視窗擷取不可用";}
+        }
+        return liveType==1?(inner?1:2):liveType==2?(inner?3:4):0;
+    }
     private int calibratedLayout(Rect screen,Rect ime){
         if(screen.isEmpty() || ime.isEmpty() || screen.height()<=screen.width() ||
             Math.abs(ime.left-screen.left)>screen.width()*.008f ||
@@ -572,6 +670,7 @@ public class BorderService extends AccessibilityService {
                 "\n鍵盤 "+dims(ime)+"；"+imeRegion+"；來源="+detection);
         }
         if(ime.isEmpty()){
+            if(own && MainActivity.liveTest){liveType=0;livePrevious=0;liveSampleCount=0;liveBounds.setEmpty();liveStatus="即時辨識：等待鍵盤";}
             if(own)removeFrame();else suspendDrawing();
             String s="等待鍵盤彈出｜視窗及高度皆未偵測";
             if(own)status=s;else crossStatus(s);
@@ -582,7 +681,9 @@ public class BorderService extends AccessibilityService {
         // not inferred from text or keyboard nodes. Reject uncalibrated geometry.
         boolean wanted=prefs.getBoolean("keys_preview",false);
         boolean crossKeys=prefs.getBoolean("keys_cross",false);
-        keyLayout=calibratedLayout(screen,ime);
+        keyLayout=(own && MainActivity.liveTest)?
+            ((!ownSystemFocused && !partial && !systemWindow)?liveLayout(screen,ime,imeId,imeDisplay):0):
+            calibratedLayout(screen,ime);
         keyDrawingAllowed=wanted && baiduSelected() && !partial && !systemWindow && !ownSystemFocused
             && keyLayout!=0 && (own?MainActivity.keyPreviewReady:crossKeys && crossEnabled());
         String layoutName=keyLayout==1?"內螢幕注音":keyLayout==2?"外螢幕注音":
