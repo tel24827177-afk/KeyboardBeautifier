@@ -59,11 +59,15 @@ public class BorderService extends AccessibilityService {
             attachedFrame=new FrameView(dc,prefs,true);
             attachedFrame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             attachedFrame.setBounds(new Rect(0,0,ime.width(),ime.height()));
-            WindowManager.LayoutParams lp=new WindowManager.LayoutParams(ime.width(),ime.height(),
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT);
-            attachedHost.setView(attachedFrame,lp);
+            // SDK 35 exposes the three-argument overload only.
+            attachedFrame.setFocusable(false);
+            attachedFrame.setClickable(false);
+            attachedHost.setView(attachedFrame,ime.width(),ime.height());
+            // Require an empty touchable region before exposing the surface.
+            // If the public API cannot provide it, fall back to the legacy overlay.
+            AttachedSurfaceControl rootSurface=attachedFrame.getRootSurfaceControl();
+            if(rootSurface==null)throw new IllegalStateException("Touchable region unavailable");
+            rootSurface.setTouchableRegion(new Region());
             attachedPackage=attachedHost.getSurfacePackage();
             if(attachedPackage==null)throw new IllegalStateException("Surface package unavailable");
             attachedSurface=attachedPackage.getSurfaceControl();
