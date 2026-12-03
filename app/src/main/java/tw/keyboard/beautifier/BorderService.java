@@ -21,6 +21,10 @@ public class BorderService extends AccessibilityService {
     private View insetProbe;
     // Only window identity and package metadata; never read nodes or typed text.
     private int allowedWindow = -1;
+    private final android.util.SparseBooleanArray systemUiWindows=new android.util.SparseBooleanArray();
+    static volatile String shadeStatus="通知欄同時顯示：尚未測試";
+    private boolean shadeEnabled(){return prefs!=null && prefs.getBoolean("shade_partial",false);}
+    private void shadeReport(String s){shadeStatus="通知欄同時顯示："+s;}
     private boolean systemPaused=false;
     private long recoveryUntil=0;
     private int systemPauses=0, recoveries=0;
@@ -34,7 +38,7 @@ public class BorderService extends AccessibilityService {
     private final android.util.SparseBooleanArray allowedWindows = new android.util.SparseBooleanArray();
     static volatile String lastCrossStatus = "尚未測試跨 APP";
     private void crossStatus(String s){status=s;lastCrossStatus=s;}
-    private void resetIdentity(){allowedWindow=-1;allowedWindows.clear();clearRecovery();}
+    private void resetIdentity(){allowedWindow=-1;allowedWindows.clear();systemUiWindows.clear();clearRecovery();}
     private boolean isAllowedWindow(AccessibilityWindowInfo w){
         return w!=null && allowedWindows.get(w.getId(),false);
     }
@@ -106,11 +110,13 @@ public class BorderService extends AccessibilityService {
             int id=event.getWindowId();
             if(event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
                 (event.getWindowChanges() & AccessibilityEvent.WINDOWS_CHANGE_REMOVED)!=0){
-                allowedWindows.delete(id);
+                allowedWindows.delete(id);systemUiWindows.delete(id);
                 if(allowedWindow==id)allowedWindow=-1;
             } else if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && id>=0){
                 CharSequence pkg=event.getPackageName();
                 if(pkg!=null){
+                    if("com.android.systemui".contentEquals(pkg))systemUiWindows.put(id,true);
+                    else systemUiWindows.delete(id);
                     if(allowedPackage(pkg.toString())) allowedWindows.put(id,true);
                     else {
                         allowedWindows.delete(id);
@@ -120,7 +126,9 @@ public class BorderService extends AccessibilityService {
             }
         }
         // Coalesce bursts of IME/overlay/window events; polling remains as backup.
-        handler.removeCallbacks(refreshTask);handler.postDelayed(refreshTask,45);
+        handler.removeCallbacks(refreshTask);
+        if(systemPaused || (shadeEnabled() && event!=null && event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED)) update();
+        else handler.postDelayed(refreshTask,45);
     }
     private final Runnable refreshTask=()->update();
     private void removeFrame(){
@@ -140,11 +148,23 @@ public class BorderService extends AccessibilityService {
         String detection="視窗清單";
         AccessibilityWindowInfo focused=null,active=null;
         boolean blocked=false, systemWindow=false, previousPresent=false;
+        boolean shadeCandidate=true, splitOrUnknown=false;
+        Rect shadeBounds=new Rect();
+        java.util.ArrayList<Rect> systemCuts=new java.util.ArrayList<>();
+        boolean partial=false;
+        Rect visibleClip=null;
         try {
             List<AccessibilityWindowInfo> windows=getWindows();
             if(windows!=null) {
                 for(AccessibilityWindowInfo w:windows){
                     int type=w.getType();
+                    if(type==AccessibilityWindowInfo.TYPE_SYSTEM){
+                        Rect systemBounds=new Rect();w.getBoundsInScreen(systemBounds);
+                        if(!systemBounds.isEmpty())systemCuts.add(systemBounds);
+                    }
+                    if(type==AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER ||
+                        (!own && type==AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            (w.isActive() || w.isFocused()) && !isAllowedWindow(w)))splitOrUnknown=true;
                     if(!own && type==AccessibilityWindowInfo.TYPE_APPLICATION &&
                         w.getId()==allowedWindow && isAllowedWindow(w)){
                         Rect previousBounds=new Rect();w.getBoundsInScreen(previousBounds);
@@ -162,6 +182,14 @@ public class BorderService extends AccessibilityService {
                         }
                     } else if(!own && type==AccessibilityWindowInfo.TYPE_SYSTEM && (w.isFocused() || w.isActive())){
                         blocked=true;systemWindow=true;
+                        Rect b=new Rect();w.getBoundsInScreen(b);
+                        // Only a positively identified, top-anchored SystemUI panel.
+                        // A full-screen panel, unknown system dialog or empty bounds fails closed.
+                        if(!systemUiWindows.get(w.getId(),false) || b.isEmpty() ||
+                            b.top>screen.top+48*getResources().getDisplayMetrics().density ||
+                            b.width()<screen.width()*0.90f || b.bottom>=screen.bottom ||
+                            b.height()<80*getResources().getDisplayMetrics().density)shadeCandidate=false;
+                        else if(shadeBounds.isEmpty())shadeBounds.set(b);else shadeBounds.union(b);
                     } else if(!own && type==AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER)blocked=true;
                 }
                 // Discard identity when a previously seen window disappears.
@@ -175,17 +203,36 @@ public class BorderService extends AccessibilityService {
                     }
                 }
             }
-        } catch(RuntimeException e){ime.setEmpty();blocked=true;}
+        } catch(RuntimeException e){ime.setEmpty();blocked=true;shadeCandidate=false;splitOrUnknown=true;}
         if(!own){
-            // Never draw over a focused system window. Keep only the passive geometry
-            // probe when the same previously approved full-width app is still present.
+            // TEST06 is opt-in. No rendering inside the notification panel itself.
             if(systemWindow){
                 if(!systemPaused){systemPaused=true;systemPauses++;reportRecovery();}
-                removeFrame();
                 if(!previousPresent){allowedWindow=-1;removeProbe();}
-                crossStatus("系統視窗開啟｜外框暫停，收起後重新偵測");
-                return;
+                if(shadeEnabled() && crossEnabled() && previousPresent && shadeCandidate &&
+                        !splitOrUnknown && !shadeBounds.isEmpty() && Build.VERSION.SDK_INT>=30){
+                    // Current geometry only; never draw from cached keyboard height.
+                    ensureProbe();
+                    if(ime.isEmpty()){ime.set(probeBounds(screen));detection="通知欄｜即時高度";}
+                    else detection="通知欄｜鍵盤視窗";
+                    if(!ime.isEmpty()){
+                        visibleClip=new Rect(ime);
+                        visibleClip.top=Math.max(visibleClip.top,shadeBounds.bottom);
+                        if(!visibleClip.isEmpty()){
+                            Region remaining=new Region(visibleClip);
+                            for(Rect cut:systemCuts)remaining.op(cut,Region.Op.DIFFERENCE);
+                            partial=!remaining.isEmpty();
+                        }
+                    }
+                }
+                if(!partial){
+                    removeFrame();
+                    shadeReport("未確認可見鍵盤區域，安全隱藏");
+                    crossStatus("系統視窗開啟｜外框暫停，收起後重新偵測");
+                    return;
+                }
             }
+            if(!partial){
             AccessibilityWindowInfo target=focused!=null?focused:active;
             // Input focus is more reliable than touch-active state while using a keyboard.
             if(target==null || !isAllowedWindow(target) || (active!=null && !isAllowedWindow(active)) || blocked){
@@ -206,6 +253,7 @@ public class BorderService extends AccessibilityService {
                 ime.set(probeBounds(screen));
                 detection="跨 APP 高度備援";
             }
+            }
         } else {
             removeProbe();
             if(ime.isEmpty()){ime.set(MainActivity.getInsetIme());detection="系統鍵盤高度備援";}
@@ -224,10 +272,16 @@ public class BorderService extends AccessibilityService {
             if(Build.VERSION.SDK_INT>=30){lp.setFitInsetsTypes(0);lp.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;}
             try {wm.addView(frame,lp);} catch(RuntimeException e){frame=null;status="系統拒絕外框視窗";return;}
         }
-        if(!last.equals(ime)){last.set(ime);frame.setBounds(ime);}
+        if(partial){
+            frame.setGeometry(ime,visibleClip,systemCuts);
+            last.set(ime);
+            shadeReport("已送出未被通知欄遮住的外框");
+        }else if(!last.equals(ime) || frame.isClipped()){
+            last.set(ime);frame.setBounds(ime);
+        }
         String s="已偵測鍵盤："+ime.width()+" × "+ime.height()+" px｜"+detection+"｜外框已送出";
         if(own)status=s;else {
-            if(recovering()){recoveries++;recoveryUntil=0;reportRecovery();}
+            if(!partial && recovering()){recoveries++;recoveryUntil=0;reportRecovery();}
             crossStatus(s);
         }
     }
@@ -240,11 +294,26 @@ public class BorderService extends AccessibilityService {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG); private final Rect bounds=new Rect(); private final RectF draw=new RectF(); private final int[] loc=new int[2]; private final Matrix rotate=new Matrix(); private final SharedPreferences prefs;
         private final int[] colors={0xffff3232,0xffffc900,0xff4cff47,0xff00e5ff,0xff5966ff,0xffff38d8,0xffff3232};
         FrameView(Context c,SharedPreferences prefs){super(c);this.prefs=prefs; p.setStyle(Paint.Style.STROKE);}
-        void setBounds(Rect b){bounds.set(b);invalidate();}
+        private Rect clip;
+        private final java.util.ArrayList<Rect> excluded=new java.util.ArrayList<>();
+        boolean isClipped(){return clip!=null;}
+        void setBounds(Rect b){setGeometry(b,null,java.util.Collections.emptyList());}
+        void setGeometry(Rect b,Rect visible,java.util.List<Rect> cuts){
+            if(bounds.equals(b) && java.util.Objects.equals(clip,visible) && excluded.equals(cuts))return;
+            bounds.set(b);clip=visible==null?null:new Rect(visible);
+            excluded.clear();for(Rect r:cuts)excluded.add(new Rect(r));invalidate();
+        }
         @Override protected void onDraw(Canvas c){super.onDraw(c);if(bounds.isEmpty())return; getLocationOnScreen(loc);float w=prefs.getInt("width",3)*getResources().getDisplayMetrics().density;
             draw.set(bounds.left-loc[0]+w/2+1,bounds.top-loc[1]+w/2+1,bounds.right-loc[0]-w/2-1,bounds.bottom-loc[1]-w/2-1);
             if(draw.isEmpty())return;float x=draw.centerX(),y=draw.centerY();int speed=prefs.getInt("speed",4);float angle=speed==0?0:(SystemClock.uptimeMillis()%600000L)*speed*0.025f%360;
-            SweepGradient g=new SweepGradient(x,y,colors,null);rotate.setRotate(angle,x,y);g.setLocalMatrix(rotate);p.setShader(g);p.setStrokeWidth(w); c.drawRoundRect(draw,Math.max(w,8),Math.max(w,8),p);
+            SweepGradient g=new SweepGradient(x,y,colors,null);rotate.setRotate(angle,x,y);g.setLocalMatrix(rotate);p.setShader(g);p.setStrokeWidth(w);
+            int saved=c.save();
+            if(clip!=null){
+                c.clipRect(clip.left-loc[0],clip.top-loc[1],clip.right-loc[0],clip.bottom-loc[1]);
+                for(Rect cut:excluded)c.clipOutRect(cut.left-loc[0],cut.top-loc[1],cut.right-loc[0],cut.bottom-loc[1]);
+            }
+            c.drawRoundRect(draw,Math.max(w,8),Math.max(w,8),p);
+            c.restoreToCount(saved);
             if(speed>0)postInvalidateOnAnimation();else postInvalidateDelayed(300);
         }
     }
