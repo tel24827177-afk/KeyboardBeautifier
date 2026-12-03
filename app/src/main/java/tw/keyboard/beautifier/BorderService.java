@@ -19,7 +19,7 @@ public class BorderService extends AccessibilityService {
     private SharedPreferences prefs;
     private FrameView frame;
     private static boolean keyDrawingAllowed=false;
-    // 0=off, 1=Zhuyin inner, 2=Zhuyin outer, 3=English inner, 4=English outer.
+    // 0=off, 1/2=Zhuyin inner/outer, 3/4=English inner/outer, 5/6=numeric inner/outer.
     private static int keyLayout=0;
     static volatile String keyLayoutStatus="按鍵布局：等待鍵盤";
     static volatile String keyCrossStatus="跨 APP 個別按鍵：尚未測試";
@@ -27,13 +27,30 @@ public class BorderService extends AccessibilityService {
         String ime=android.provider.Settings.Secure.getString(getContentResolver(),android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
         return ime!=null && ime.startsWith("com.baidu.input/");
     }
+    // Public Android metadata only: no keyboard nodes, text or input events.
+    static String currentSubtype(Context context){
+        try{
+            android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)
+                context.getSystemService(Context.INPUT_METHOD_SERVICE);
+            android.view.inputmethod.InputMethodSubtype sub=imm==null?null:imm.getCurrentInputMethodSubtype();
+            return sub==null?"":sub.getLanguageTag()+"|"+sub.getLocale()+"|"+sub.getMode()+"|"+sub.hashCode();
+        }catch(RuntimeException ex){return "";}
+    }
     private int calibratedLayout(Rect screen,Rect ime){
         if(screen.isEmpty() || ime.isEmpty() || screen.height()<=screen.width() ||
             Math.abs(ime.left-screen.left)>screen.width()*.008f ||
-            Math.abs(ime.right-screen.right)>screen.width()*.008f ||
-            Math.abs(ime.bottom-screen.bottom)>screen.height()*.008f)return 0;
+            Math.abs(ime.right-screen.right)>screen.width()*.008f)return 0;
         float aspect=screen.width()/(float)screen.height();
         float height=ime.height()/(float)screen.height();
+        float bottomGap=(screen.bottom-ime.bottom)/(float)screen.height();
+        boolean inner=aspect>.72f && aspect<.99f,outer=aspect>.37f && aspect<.49f;
+        // Numeric screenshots have a distinct bottom gap as well as height.
+        // Never infer numeric from height alone or from stale geometry.
+        if(prefs.getBoolean("keys_numeric",true) && bottomGap>.035f && bottomGap<.07f){
+            if(inner && prefs.getInt("key_mode_inner",0)!=3 && Math.abs(height-.312f)<.013f)return 5;
+            if(outer && prefs.getInt("key_mode_outer",0)!=0 && Math.abs(height-.379f)<.014f)return 6;
+        }
+        if(Math.abs(bottomGap)>.008f)return 0;
         if(aspect>.72f && aspect<.99f){
             int mode=prefs.getInt("key_mode_inner",0); // auto / Zhuyin / English / off
             if(mode==3)return 0;
@@ -46,6 +63,13 @@ public class BorderService extends AccessibilityService {
             int mode=prefs.getInt("key_mode_outer",0); // off / Zhuyin / English
             if(mode==1)return 2;
             if(mode==2)return 4;
+            if(mode==3){
+                String zh=prefs.getString("subtype_zh",""),en=prefs.getString("subtype_en","");
+                if(zh.isEmpty() || en.isEmpty() || zh.equals(en))return 0;
+                String current=currentSubtype(this);
+                if(current.equals(zh))return 2;
+                if(current.equals(en))return 4;
+            }
         }
         return 0;
     }
@@ -500,8 +524,9 @@ public class BorderService extends AccessibilityService {
         keyDrawingAllowed=wanted && baiduSelected() && !partial && !systemWindow && !ownSystemFocused
             && keyLayout!=0 && (own?MainActivity.keyPreviewReady:crossKeys && crossEnabled());
         String layoutName=keyLayout==1?"內螢幕注音":keyLayout==2?"外螢幕注音":
-            keyLayout==3?"內螢幕英文":keyLayout==4?"外螢幕英文":"未選擇或尺寸不符";
-        keyLayoutStatus="按鍵布局："+layoutName+"｜"+ime.width()+"×"+ime.height()+" px"+
+            keyLayout==3?"內螢幕英文":keyLayout==4?"外螢幕英文":
+            keyLayout==5?"內螢幕數字":keyLayout==6?"外螢幕數字":"未選擇或尺寸不符";
+        keyLayoutStatus="按鍵布局："+layoutName+"｜"+ime.width()+"×"+ime.height()+" px｜底部間距 "+(screen.bottom-ime.bottom)+" px"+
             (keyDrawingAllowed?"｜已送出輪廓":"｜未繪製");
         if(!own){
             keyCrossStatus=keyDrawingAllowed?"跨 APP 個別按鍵：已送出 "+layoutName+"（布局需自行確認）":
@@ -596,6 +621,7 @@ public class BorderService extends AccessibilityService {
             float kw=bounds.width(),kh=bounds.height();
             float ratio=kw/kh;
             if(ratio<0.75f || ratio>3.1f)return;
+            if(keyLayout==5 || keyLayout==6){drawNumeric(canvas,speed,keyLayout==5);return;}
             boolean inner=keyLayout==1 || keyLayout==3;
             if(keyLayout==3 || keyLayout==4){drawEnglish(canvas,speed,inner);return;}
             if(keyLayout!=1 && keyLayout!=2)return;
@@ -678,6 +704,35 @@ public class BorderService extends AccessibilityService {
                     drawKey(canvas,x+kw*(ls[col]+dx+gap),y+kh*t,x+kw*(rs[col]+dx-gap),
                         y+kh*(t+h),stroke,radius,phase+ls[col]*360f+row*8f);
             }
+            canvas.restoreToCount(saved);
+        }
+        // Numeric: four operator cells, 3x3 digits, right column and five bottom keys.
+        private void drawNumeric(Canvas canvas,int speed,boolean inner){
+            float kw=bounds.width(),kh=bounds.height(),x=bounds.left-loc[0],y=bounds.top-loc[1];
+            String profile=inner?"inner":"outer";
+            float density=getResources().getDisplayMetrics().density;
+            float stroke=prefs.getInt("key_width",2)*density,radius=5*density;
+            float dx=prefs.getInt("num_x_"+profile,0)/1000f;
+            float top=(inner?.254f:.205f)+prefs.getInt("num_y_"+profile,0)/1000f;
+            float pitch=(inner?.180f:.196f)+prefs.getInt("num_pitch_"+profile,0)/1000f;
+            float h=(inner?.150f:.172f)+prefs.getInt("num_h_"+profile,0)/1000f;
+            float gap=prefs.getInt("num_gap_"+profile,0)/2000f;
+            if(top<.08f||top+3*pitch+h>.99f||h<.06f||pitch<=h)return;
+            float[] ls=inner?new float[]{.010f,.160f,.389f,.619f,.848f}:new float[]{.012f,.183f,.400f,.617f,.833f};
+            float[] rs=inner?new float[]{.152f,.382f,.611f,.842f,.989f}:new float[]{.167f,.383f,.600f,.817f,.988f};
+            float phase=speed==0?0:(SystemClock.uptimeMillis()%600000L)*speed*.025f%360f;
+            int saved=canvas.save();canvas.clipRect(x,y,x+kw,y+kh);
+            for(int row=0;row<4;row++){
+                float t=top+row*pitch;
+                for(int col=(row==3?0:1);col<5;col++)
+                    drawKey(canvas,x+kw*(ls[col]+dx+gap),y+kh*t,x+kw*(rs[col]+dx-gap),
+                        y+kh*(t+h),stroke,radius,phase+col*72f+row*8f);
+            }
+            float opHeight=(2*pitch+h)/4f;
+            for(int i=0;i<4;i++)
+                drawKey(canvas,x+kw*(ls[0]+dx+gap),y+kh*(top+i*opHeight+.002f),
+                    x+kw*(rs[0]+dx-gap),y+kh*(top+(i+1)*opHeight-.002f),
+                    stroke,radius,phase+i*8f);
             canvas.restoreToCount(saved);
         }
         FrameView(Context c,SharedPreferences prefs){this(c,prefs,false);}
