@@ -62,6 +62,16 @@ public class MainActivity extends Activity {
         if (bottom > nav + dp(32) && bottom < b.height() * 0.90f)
             insetIme.set(b.left, b.bottom - bottom, b.right, b.bottom);
     }
+    private static final int GEOMETRY_PICK=1601;
+    private TextView geometryResult;
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=GEOMETRY_PICK || result!=RESULT_OK || data==null || data.getData()==null)return;
+        if(geometryResult==null)return;
+        try{
+            geometryResult.setText(GeometryProbe.analyze(getContentResolver(),data.getData()));
+        }catch(Exception e){geometryResult.setText("無法分析此圖片，請選擇僅包含空白測試鍵盤按鍵區的裁切圖。");}
+    }
     private SharedPreferences prefs;
     private TextView status;
     private TextView crossHistory;
@@ -123,7 +133,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(18),dp(12),dp(18),dp(18));
         root.setFocusableInTouchMode(true); scroll.addView(root); setContentView(scroll);
         root.addView(text("通用鍵盤美化助手 V1.0", 23));
-        root.addView(text("TEST15｜鍵盤布局結構診斷與符號誤判修正。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
+        root.addView(text("TEST16｜離線鍵盤幾何辨識實驗。預設只在本頁顯示；請勿輸入密碼、驗證碼或個人資料。", 14));
         Button enable = new Button(this); enable.setText("開啟無障礙設定"); enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(enable);
         Switch sw = new Switch(this); sw.setText("啟用七彩外框"); sw.setChecked(prefs.getBoolean("enabled", false));
         sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("enabled",on).apply(); BorderService.refreshNow();}); root.addView(sw);
@@ -287,6 +297,23 @@ public class MainActivity extends Activity {
         Button clearSamples=new Button(this);clearSamples.setFocusable(false);clearSamples.setText("清除布局診斷");
         clearSamples.setOnClickListener(v->{layoutSamples.clear();showSamples.run();});root.addView(clearSamples);
         root.addView(sampleResult);showSamples.run();
+        root.addView(text("TEST16｜離線按鍵幾何辨識（手動選圖）",18));
+        root.addView(text("只使用本助手空白測試欄的鍵盤截圖，先在相簿裁切到按鍵區：第一排按鍵頂端至最底排按鍵底端，保留完整左右寬度，不含工具列、候選文字、導覽列、個資或其他畫面。請先關閉個別按鍵彩框，僅使用白色預設百度皮膚。只驗證注音及英文形狀，不會自動切換或修改跨 APP 外框。",14));
+        Button geometryPick=new Button(this);geometryPick.setText("選擇已裁切的測試鍵盤圖片");
+        geometryPick.setOnClickListener(v->{
+            new android.app.AlertDialog.Builder(this).setTitle("僅分析空白測試鍵盤裁切圖")
+                .setMessage("請確認圖片只包含本助手的空白測試鍵盤按鍵區，不含輸入內容、候選詞、密碼、通知或其他 APP。圖片由你手動選擇；本機一次分析，不保存圖片、不讀文字、不連網。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("選擇圖片",(d,w)->{
+                    Intent pick=new Intent(Intent.ACTION_GET_CONTENT);
+                    pick.setType("image/*");pick.addCategory(Intent.CATEGORY_OPENABLE);
+                    try{startActivityForResult(pick,GEOMETRY_PICK);}
+                    catch(android.content.ActivityNotFoundException e){geometryResult.setText("找不到圖片選擇工具");}
+                }).show();
+        });root.addView(geometryPick);
+        geometryResult=text("尚未分析圖片",15);root.addView(geometryResult);
+        Button geometryClear=new Button(this);geometryClear.setText("清除幾何辨識結果");
+        geometryClear.setOnClickListener(v->geometryResult.setText("尚未分析圖片"));root.addView(geometryClear);
         root.addView(text("外螢幕自動切換校準：在上方測試欄彈出百度注音後按記錄中文，再切換英文按記錄英文。只有兩個不同且非空的系統子類型才會啟用自動辨識。",13));
         for(String lang:new String[]{"zh","en"}){
             Button capture=new Button(this);capture.setFocusable(false);
@@ -317,7 +344,7 @@ public class MainActivity extends Activity {
         clearSubtype.setOnClickListener(v->{prefs.edit().remove("subtype_zh").remove("subtype_en").apply();updateKeyPreview();BorderService.refreshNow();});
         root.addView(clearSubtype);
         Button hide = new Button(this); hide.setText("收起鍵盤"); hide.setOnClickListener(v -> {((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(),0); field.clearFocus();}); root.addView(hide);
-        root.addView(text("跨 APP 模式關閉時沿用 TEST02。跨 APP 模式開啟時僅支援上列三款，鎖屏及未確認的 APP 不繪製。無網路、錄音、截圖或檔案存取權限；不記錄輸入內容。", 13));
+        root.addView(text("跨 APP 模式關閉時沿用 TEST02。跨 APP 模式開啟時僅支援上列三款，鎖屏及未確認的 APP 不繪製。無網路、錄音、截圖或廣泛檔案存取權限；TEST16 僅手動選圖時讀取該圖片，不記錄輸入內容。", 13));
         root.addView(text("通知欄診斷（分區保留；僅記憶體）",16));
         Button clearDiag=new Button(this);clearDiag.setText("清除診斷紀錄");
         clearDiag.setOnClickListener(v->{BorderService.clearShadeDiagnostics();if(diagnostics!=null)diagnostics.setText(BorderService.shadeDiagnostics);});root.addView(clearDiag);
