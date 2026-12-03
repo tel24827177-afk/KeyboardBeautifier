@@ -21,10 +21,20 @@ public class BorderService extends AccessibilityService {
     private View insetProbe;
     // Only window identity and package metadata; never read nodes or typed text.
     private int allowedWindow = -1;
+    private boolean systemPaused=false;
+    private long recoveryUntil=0;
+    private int systemPauses=0, recoveries=0;
+    static volatile String recoveryStatus="系統視窗暫停 0 次｜恢復 0 次";
+    private void reportRecovery(){
+        recoveryStatus="系統視窗暫停 "+systemPauses+" 次｜恢復 "+recoveries+" 次";
+    }
+    private void clearRecovery(){systemPaused=false;recoveryUntil=0;}
+    private boolean recovering(){return SystemClock.uptimeMillis()<recoveryUntil;}
+    private void wakeRecovery(){recoveryUntil=SystemClock.uptimeMillis()+2200L;}
     private final android.util.SparseBooleanArray allowedWindows = new android.util.SparseBooleanArray();
     static volatile String lastCrossStatus = "尚未測試跨 APP";
     private void crossStatus(String s){status=s;lastCrossStatus=s;}
-    private void resetIdentity(){allowedWindow=-1;allowedWindows.clear();}
+    private void resetIdentity(){allowedWindow=-1;allowedWindows.clear();clearRecovery();}
     private boolean isAllowedWindow(AccessibilityWindowInfo w){
         return w!=null && allowedWindows.get(w.getId(),false);
     }
@@ -49,6 +59,20 @@ public class BorderService extends AccessibilityService {
         View v=new View(this);
         v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         v.setBackgroundColor(Color.TRANSPARENT);
+        // Wake the normal guarded update when the OS reports new keyboard geometry.
+        v.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener(){
+            private int lastBottom=-1;
+            private boolean lastVisible=false;
+            @Override public WindowInsets onApplyWindowInsets(View view,WindowInsets insets){
+                int bottom=insets.getInsets(WindowInsets.Type.ime()).bottom;
+                boolean visible=insets.isVisible(WindowInsets.Type.ime());
+                if(bottom!=lastBottom || visible!=lastVisible){
+                    lastBottom=bottom;lastVisible=visible;
+                    handler.removeCallbacks(refreshTask);handler.postDelayed(refreshTask,45);
+                }
+                return insets;
+            }
+        });
         WindowManager.LayoutParams lp=new WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -59,7 +83,7 @@ public class BorderService extends AccessibilityService {
         lp.setFitInsetsTypes(0);
         lp.softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
         lp.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        try{wm.addView(v,lp);insetProbe=v;}catch(RuntimeException ignored){insetProbe=null;}
+        try{wm.addView(v,lp);insetProbe=v;v.requestApplyInsets();}catch(RuntimeException ignored){removeProbe();}
     }
     private Rect probeBounds(Rect screen){
         Rect r=new Rect();
@@ -73,7 +97,7 @@ public class BorderService extends AccessibilityService {
         return r;
     }
     private final Rect last = new Rect();
-    private final Runnable poll = new Runnable(){public void run(){update(); handler.postDelayed(this, 350);}};
+    private final Runnable poll = new Runnable(){public void run(){update(); handler.postDelayed(this, recovering()?120:350);}};
     static void refreshNow(){ BorderService s=instance; if(s!=null) s.handler.post(s::update); }
     @Override protected void onServiceConnected(){super.onServiceConnected(); instance=this; wm=(WindowManager)getSystemService(WINDOW_SERVICE); prefs=getSharedPreferences("visual",MODE_PRIVATE); handler.removeCallbacks(poll); handler.post(poll);}
     @Override public void onAccessibilityEvent(AccessibilityEvent event){
@@ -115,12 +139,17 @@ public class BorderService extends AccessibilityService {
         Rect ime=new Rect();
         String detection="視窗清單";
         AccessibilityWindowInfo focused=null,active=null;
-        boolean blocked=false;
+        boolean blocked=false, systemWindow=false, previousPresent=false;
         try {
             List<AccessibilityWindowInfo> windows=getWindows();
             if(windows!=null) {
                 for(AccessibilityWindowInfo w:windows){
                     int type=w.getType();
+                    if(!own && type==AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        w.getId()==allowedWindow && isAllowedWindow(w)){
+                        Rect previousBounds=new Rect();w.getBoundsInScreen(previousBounds);
+                        previousPresent=previousBounds.width()>=screen.width()*0.90f && !w.isInPictureInPictureMode();
+                    }
                     if(type==AccessibilityWindowInfo.TYPE_INPUT_METHOD && ime.isEmpty())w.getBoundsInScreen(ime);
                     if(!own && type==AccessibilityWindowInfo.TYPE_APPLICATION){
                         if(w.isFocused()){
@@ -131,8 +160,9 @@ public class BorderService extends AccessibilityService {
                             if(active!=null && active.getId()!=w.getId())blocked=true;
                             active=w;
                         }
-                    } else if(!own && ((type==AccessibilityWindowInfo.TYPE_SYSTEM && (w.isFocused() || w.isActive()))
-                       || type==AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER))blocked=true;
+                    } else if(!own && type==AccessibilityWindowInfo.TYPE_SYSTEM && (w.isFocused() || w.isActive())){
+                        blocked=true;systemWindow=true;
+                    } else if(!own && type==AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER)blocked=true;
                 }
                 // Discard identity when a previously seen window disappears.
                 for(int i=allowedWindows.size()-1;i>=0;i--){
@@ -147,6 +177,15 @@ public class BorderService extends AccessibilityService {
             }
         } catch(RuntimeException e){ime.setEmpty();blocked=true;}
         if(!own){
+            // Never draw over a focused system window. Keep only the passive geometry
+            // probe when the same previously approved full-width app is still present.
+            if(systemWindow){
+                if(!systemPaused){systemPaused=true;systemPauses++;reportRecovery();}
+                removeFrame();
+                if(!previousPresent){allowedWindow=-1;removeProbe();}
+                crossStatus("系統視窗開啟｜外框暫停，收起後重新偵測");
+                return;
+            }
             AccessibilityWindowInfo target=focused!=null?focused:active;
             // Input focus is more reliable than touch-active state while using a keyboard.
             if(target==null || !isAllowedWindow(target) || (active!=null && !isAllowedWindow(active)) || blocked){
@@ -157,8 +196,12 @@ public class BorderService extends AccessibilityService {
                 allowedWindow=-1;removeFrame();removeProbe();crossStatus("跨 APP｜非全寬視窗，暫停");return;
             }
             if(allowedWindow!=target.getId()){removeFrame();removeProbe();allowedWindow=target.getId();}
-            // Keep a single passive probe attached while the confirmed app stays in front.
+            // Only after the normal foreground identity checks succeed, restart
+            // the geometry detection. Do not reuse old keyboard coordinates.
+            boolean returning=systemPaused;
+            if(returning){systemPaused=false;wakeRecovery();}
             ensureProbe();
+            if(returning && insetProbe!=null)insetProbe.requestApplyInsets();
             if(ime.isEmpty()){
                 ime.set(probeBounds(screen));
                 detection="跨 APP 高度備援";
@@ -183,9 +226,12 @@ public class BorderService extends AccessibilityService {
         }
         if(!last.equals(ime)){last.set(ime);frame.setBounds(ime);}
         String s="已偵測鍵盤："+ime.width()+" × "+ime.height()+" px｜"+detection+"｜外框已送出";
-        if(own)status=s;else crossStatus(s);
+        if(own)status=s;else {
+            if(recovering()){recoveries++;recoveryUntil=0;reportRecovery();}
+            crossStatus(s);
+        }
     }
-    @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);removeFrame();removeProbe();refreshNow();}
+    @Override public void onConfigurationChanged(Configuration config){super.onConfigurationChanged(config);removeFrame();removeProbe();clearRecovery();refreshNow();}
     @Override public void onInterrupt(){resetIdentity();removeFrame();removeProbe();}
     @Override public boolean onUnbind(android.content.Intent intent){cleanup();return super.onUnbind(intent);}
     private void cleanup(){handler.removeCallbacksAndMessages(null);removeFrame();removeProbe();resetIdentity();if(instance==this)instance=null;status="服務未啟用：請先開啟無障礙設定";}
