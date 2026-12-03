@@ -305,9 +305,9 @@ public class MainActivity extends Activity {
                 .setMessage("請確認圖片只包含本助手的空白測試鍵盤按鍵區，不含輸入內容、候選詞、密碼、通知或其他 APP。圖片由你手動選擇；本機一次分析，不保存圖片、不讀文字、不連網。")
                 .setNegativeButton("取消",null)
                 .setPositiveButton("選擇圖片",(d,w)->{
-                    Intent pick=new Intent(Intent.ACTION_GET_CONTENT);
-                    pick.setType("image/*");pick.addCategory(Intent.CATEGORY_OPENABLE);
-                    try{startActivityForResult(pick,GEOMETRY_PICK);}
+                    Intent geometryImageIntent=new Intent(Intent.ACTION_GET_CONTENT);
+                    geometryImageIntent.setType("image/*");geometryImageIntent.addCategory(Intent.CATEGORY_OPENABLE);
+                    try{startActivityForResult(geometryImageIntent,GEOMETRY_PICK);}
                     catch(android.content.ActivityNotFoundException e){geometryResult.setText("找不到圖片選擇工具");}
                 }).show();
         });root.addView(geometryPick);
