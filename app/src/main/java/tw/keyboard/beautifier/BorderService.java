@@ -18,6 +18,23 @@ public class BorderService extends AccessibilityService {
     private WindowManager wm;
     private SharedPreferences prefs;
     private FrameView frame;
+    private static boolean keyDrawingAllowed=false;
+    static volatile String keyCrossStatus="跨 APP 個別按鍵：尚未測試";
+    private boolean baiduSelected(){
+        String ime=android.provider.Settings.Secure.getString(getContentResolver(),android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+        return ime!=null && ime.startsWith("com.baidu.input/");
+    }
+    private boolean calibratedGeometry(Rect screen,Rect ime){
+        if(screen.isEmpty() || ime.isEmpty() || screen.height()<=screen.width() ||
+            Math.abs(ime.left-screen.left)>screen.width()*.008f ||
+            Math.abs(ime.right-screen.right)>screen.width()*.008f ||
+            Math.abs(ime.bottom-screen.bottom)>screen.height()*.008f)return false;
+        float aspect=screen.width()/(float)screen.height();
+        float height=ime.height()/(float)screen.height();
+        boolean inner=aspect>.72f && aspect<.99f && Math.abs(height-.3882f)<.018f;
+        boolean outer=aspect>.37f && aspect<.49f && Math.abs(height-.433f)<.018f;
+        return inner||outer;
+    }
     private View insetProbe;
     private SurfaceControlViewHost attachedHost;
     private SurfaceControlViewHost.SurfacePackage attachedPackage;
@@ -189,6 +206,7 @@ public class BorderService extends AccessibilityService {
         return w!=null && allowedWindows.get(w.getId(),false);
     }
     private void suspendDrawing(){
+        keyDrawingAllowed=false;
         releaseAttached();
         if(frame!=null){last.setEmpty();frame.setBounds(last);}
     }
@@ -278,11 +296,12 @@ public class BorderService extends AccessibilityService {
         else handler.postDelayed(refreshTask,45);
     }
     private final Runnable refreshTask=()->update();
-    private void removeFrame(){releaseAttached();removeLegacyFrame();}
+    private void removeFrame(){keyDrawingAllowed=false;releaseAttached();removeLegacyFrame();}
     private void removeLegacyFrame(){
         if(frame!=null){try{wm.removeViewImmediate(frame);}catch(RuntimeException ignored){} frame=null;} last.setEmpty();
     }
     private void update(){
+        keyDrawingAllowed=false;
         if(prefs==null || wm==null)return;
         boolean own=MainActivity.testVisible;
         if(!prefs.getBoolean("enabled",false) || !unlocked() || (!own && !crossEnabled())){
@@ -316,8 +335,8 @@ public class BorderService extends AccessibilityService {
                     if(type==AccessibilityWindowInfo.TYPE_SYSTEM){
                         Rect systemBounds=new Rect();w.getBoundsInScreen(systemBounds);
                         if(!systemBounds.isEmpty())systemCuts.add(systemBounds);
-                        if(shadeEnabled() && (w.isFocused() || w.isActive())){
-                            if(panelRegions.length()<220)panelRegions+=regionInfo(w)+"；";
+                        if(w.isFocused() || w.isActive()){
+                            if(shadeEnabled() && panelRegions.length()<220)panelRegions+=regionInfo(w)+"；";
                             if(own){ownSystemFocused=true;ownSystemBounds.union(systemBounds);}
                         }
                     }
@@ -459,6 +478,16 @@ public class BorderService extends AccessibilityService {
             return;
         }
         if(!ime.intersect(screen)||ime.height()<40||ime.height()>screen.height()*0.90f){removeFrame();status="鍵盤範圍異常，已停止外框";return;}
+        // Only after normal foreground/visibility checks. The layout is manually selected,
+        // not inferred from text or keyboard nodes. Reject uncalibrated geometry.
+        boolean wanted=prefs.getBoolean("keys_preview",false);
+        boolean crossKeys=prefs.getBoolean("keys_cross",false);
+        keyDrawingAllowed=wanted && baiduSelected() && !partial && !systemWindow && !ownSystemFocused
+            && calibratedGeometry(screen,ime) && (own?MainActivity.keyPreviewReady:crossKeys && crossEnabled());
+        if(!own){
+            keyCrossStatus=keyDrawingAllowed?"跨 APP 個別按鍵：已送出標準注音框（布局需自行確認）":
+                "跨 APP 個別按鍵：未啟用或尺寸／前景不符";
+        }
         // Display attachment changes rendering only, not foreground or occlusion authorization.
         // The pre-existing checks above must pass; partial mode uses the same clip and cuts.
         if(!own && displayEnabled() && Build.VERSION.SDK_INT>=34 &&
@@ -529,8 +558,8 @@ public class BorderService extends AccessibilityService {
     private static class FrameView extends View {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG); private final Rect bounds=new Rect(); private final RectF draw=new RectF(); private final int[] loc=new int[2]; private final Matrix rotate=new Matrix(); private final SharedPreferences prefs;
         private final int[] colors={0xffff3232,0xffffc900,0xff4cff47,0xff00e5ff,0xff5966ff,0xffff38d8,0xffff3232};
-        // TEST11: transparent outline-only calibration for the user's Baidu Zhuyin layout.
-        // Only the assistant's own focused test field; no node/text/keypress inspection.
+        // TEST12: outline-only, manually selected standard Zhuyin geometry.
+        // No node/text/keypress inspection.
         private final Paint keyPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF keyRect=new RectF();
         private final float[] hsv={0f,0.93f,1f};
@@ -544,9 +573,7 @@ public class BorderService extends AccessibilityService {
             canvas.drawRoundRect(keyRect,radius,radius,keyPaint);
         }
         private void drawKeyPreview(Canvas canvas,int speed){
-            if(localCoordinates || clip!=null || !MainActivity.keyPreviewReady ||
-                !prefs.getBoolean("keys_preview",false) ||
-                !bounds.equals(MainActivity.getInsetIme()))return;
+            if(clip!=null || !keyDrawingAllowed || !prefs.getBoolean("keys_preview",false))return;
             float kw=bounds.width(),kh=bounds.height();
             float ratio=kw/kh;
             if(ratio<0.75f || ratio>3.1f)return;
@@ -556,30 +583,37 @@ public class BorderService extends AccessibilityService {
             float density=getResources().getDisplayMetrics().density;
             float stroke=prefs.getInt("key_width",2)*density;
             float radius=5*density;
-            float top=(inner?.207f:.178f)+prefs.getInt("key_y_"+profile,0)/1000f;
-            float pitch=(inner?.128f:.137f)+prefs.getInt("key_pitch_"+profile,0)/1000f;
-            float height=(inner?.106f:.122f)+prefs.getInt("key_h_"+profile,0)/1000f;
-            float gap=(inner?.008f:.009f)+prefs.getInt("key_gap_"+profile,0)/1000f;
-            // Only draw the calibrated grid when all outlines fit inside the keyboard.
-            if(top<.08f || top+4*pitch+height>.96f || height<=.04f ||
-                pitch<=height || gap<.001f || gap>.035f)return;
+            float top=(inner?.208f:.175f)+prefs.getInt("key_y_"+profile,0)/1000f;
+            float pitch=(inner?.128f:.138f)+prefs.getInt("key_pitch_"+profile,0)/1000f;
+            float height=(inner?.106f:.120f)+prefs.getInt("key_h_"+profile,0)/1000f;
+            float gapAdjust=prefs.getInt("key_gap_"+profile,0)/2000f;
+            float dx=prefs.getInt("key_x_"+profile,0)/1000f;
+            float bottomDx=prefs.getInt("key_bottom_x_"+profile,0)/1000f;
+            float bottomDy=prefs.getInt("key_bottom_y_"+profile,0)/1000f;
+            if(top<.08f || top+4*pitch+height+bottomDy>.96f || height<=.04f ||
+                pitch<=height || gapAdjust<-.004f || gapAdjust>.012f)return;
             float phase=speed==0?0:(SystemClock.uptimeMillis()%600000L)*speed*.025f%360f;
             int save=canvas.save();canvas.clipRect(x,y,x+kw,y+kh);
+            // Actual key faces measured from the two screenshots, with inset margins.
+            float left=inner?.011f:.012f, step=inner?.0985f:.098f, face=inner?.090f:.087f;
             for(int row=0;row<4;row++){
                 float t=y+kh*(top+row*pitch);
                 for(int col=0;col<10;col++){
-                    float l=x+kw*(col/10f+gap/2),r=x+kw*((col+1)/10f-gap/2);
-                    drawKey(canvas,l,t,r,t+kh*height,stroke,radius,phase+col*36f+row*8f);
+                    float l=left+col*step+dx+gapAdjust;
+                    float r=left+col*step+face+dx-gapAdjust;
+                    drawKey(canvas,x+kw*l,t,x+kw*r,t+kh*height,stroke,radius,phase+col*36f+row*8f);
                 }
             }
-            // Bottom row: 123, language, symbols, punctuation, space, er,
-            // backspace, enter. Draw no labels or fills.
-            float[] edges={0f,.1f,.2f,.3f,.4f,inner?.65f:.64f,.75f,.88f,1f};
-            float t=y+kh*(top+4*pitch);
+            // Bottom row measured separately: er/backspace/enter are not equal width.
+            float[] lefts=inner?new float[]{.011f,.109f,.208f,.307f,.405f,.652f,.751f,.850f}:
+                new float[]{.012f,.111f,.208f,.306f,.403f,.635f,.733f,.868f};
+            float[] rights=inner?new float[]{.101f,.200f,.299f,.397f,.644f,.743f,.843f,.988f}:
+                new float[]{.099f,.198f,.295f,.392f,.625f,.724f,.858f,.988f};
+            float t=y+kh*(top+4*pitch+bottomDy);
             for(int col=0;col<8;col++)
-                drawKey(canvas,x+kw*(edges[col]+gap/2),t,
-                    x+kw*(edges[col+1]-gap/2),t+kh*height,stroke,radius,
-                    phase+edges[col]*360f+32f);
+                drawKey(canvas,x+kw*(lefts[col]+dx+bottomDx+gapAdjust),t,
+                    x+kw*(rights[col]+dx+bottomDx-gapAdjust),t+kh*height,stroke,radius,
+                    phase+lefts[col]*360f+32f);
             canvas.restoreToCount(save);
         }
         FrameView(Context c,SharedPreferences prefs){this(c,prefs,false);}
@@ -605,7 +639,7 @@ public class BorderService extends AccessibilityService {
             c.drawRoundRect(draw,Math.max(w,8),Math.max(w,8),p);
             c.restoreToCount(saved);
             drawKeyPreview(c,prefs.getInt("key_speed",4));
-            if(speed>0 || (MainActivity.keyPreviewReady && prefs.getInt("key_speed",4)>0))postInvalidateOnAnimation();else postInvalidateDelayed(300);
+            if(speed>0 || (keyDrawingAllowed && prefs.getInt("key_speed",4)>0))postInvalidateOnAnimation();else postInvalidateDelayed(300);
         }
     }
 }
